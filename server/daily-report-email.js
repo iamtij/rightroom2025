@@ -535,7 +535,7 @@ export function renderDailyReport(report) {
         </tr></table>`)}
       </td></tr>
       <tr><td style="padding-bottom:16px;">
-        ${card("By ticket", "Every confirmed signup is a First Mover.", `<p style="margin:14px 0 0;font-size:15px;line-height:1.45;">First Mover is open through Nov 30. <b>${report.screen.confirmed.toLocaleString("en-US")} confirmed</b>, ${report.screen.cancelled.toLocaleString("en-US")} cancelled. Collected ${peso(report.screen.collectedCents)}. Still due ${peso(report.screen.stillDueCents)}.</p>`)}
+        ${card("By ticket", "Every confirmed signup is a First Mover.", `<p style="margin:14px 0 0;font-size:15px;line-height:1.45;">First Mover is open through Dec 5. <b>${report.screen.confirmed.toLocaleString("en-US")} confirmed</b>, ${report.screen.cancelled.toLocaleString("en-US")} cancelled. Collected ${peso(report.screen.collectedCents)}. Still due ${peso(report.screen.stillDueCents)}.</p>`)}
       </td></tr>` : `<tr><td style="padding-bottom:16px;">
         ${card("Last 24 hours", "", `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;border:1px solid #C8C8C8;"><tr>
           <td width="50%" valign="top" style="width:50%;padding:14px 12px;font-family:${FONT};"><p style="margin:0;font-size:22px;line-height:1.1;font-weight:800;${NOW}">${report.activity.registrations.toLocaleString("en-US")}</p><p style="margin:4px 0 0;font-size:13px;line-height:1.35;color:#64666A;${NOW}">New registrations</p></td>

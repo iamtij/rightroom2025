@@ -26,6 +26,7 @@
     "verify:member-register": "node server/verify-member-register.js",
     "verify:chapter-progress": "node server/verify-chapter-progress.js",
     "verify:messaging": "node server/verify-messaging.js",
+    "verify:first-mover-extension": "node server/verify-first-mover-extension.js",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit"

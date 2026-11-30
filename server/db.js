@@ -414,7 +414,7 @@ const PRODUCTS = [
     fullPrice: 1_200_000,
     installmentTotal: 1_300_000,
     salesStart: "2026-11-11",
-    salesEnd: "2026-11-30",
+    salesEnd: "2026-12-05",
     allowsInstallment: 1,
     plan: [
       ["on_registration", null, 100_000],
@@ -433,7 +433,7 @@ const PRODUCTS = [
     currency: "PHP",
     fullPrice: 1_500_000,
     installmentTotal: 1_600_000,
-    salesStart: "2026-12-01",
+    salesStart: "2026-12-06",
     salesEnd: "2027-01-31",
     allowsInstallment: 1,
     plan: [
@@ -703,6 +703,7 @@ function migrate(db) {
     if (columns.size && !columns.has("fee_cents")) db.exec(`ALTER TABLE ${table} ADD COLUMN fee_cents INTEGER NOT NULL DEFAULT 0`);
   }
   migrateHitpayCardChannel(db);
+  migrateFirstMoverExtension(db);
   const paynamicsColumns = new Set(
     db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'paynamics_payments'").get()
       ? db.prepare("PRAGMA table_info(paynamics_payments)").all().map((column) => column.name)
@@ -792,6 +793,13 @@ function migrateMessagingTables(db) {
     CREATE INDEX IF NOT EXISTS idx_message_blast_deliveries_blast ON message_blast_deliveries(blast_id, status);
     CREATE INDEX IF NOT EXISTS idx_message_blasts_created ON message_blasts(created_at DESC);
   `);
+}
+
+// First Mover extended to Dec 5, 2026 (PHT); Early Bird opens Dec 6. Seed only runs on an
+// empty DB, so move the existing rows. Guarded on the old values so a later admin edit wins.
+export function migrateFirstMoverExtension(db) {
+  db.prepare("UPDATE ticket_products SET sales_end = '2026-12-05' WHERE code = 'first_mover' AND sales_end = '2026-11-30'").run();
+  db.prepare("UPDATE ticket_products SET sales_start = '2026-12-06' WHERE code = 'early_bird' AND sales_start = '2026-12-01'").run();
 }
 
 function migrateFeePercentScale(db) {
