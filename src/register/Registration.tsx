@@ -2327,8 +2327,8 @@ function paymentStatus(tier: Tier) {
 }
 
 function tierDates(tier: Tier) {
-  if (tier.code === "first_mover") return "Nov 11 to Nov 30, 2026";
-  if (tier.code === "early_bird") return "Dec 1, 2026 to Jan 31, 2027";
+  if (tier.code === "first_mover") return "Nov 11 to Dec 5, 2026";
+  if (tier.code === "early_bird") return "Dec 6, 2026 to Jan 31, 2027";
   if (tier.code === "regular") return "Feb 1 to May 31, 2027";
   return tier.windowLabel;
 }
