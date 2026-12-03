@@ -55,6 +55,7 @@ type Member = {
   sponsorsAugDec2026: number | null;
   sponsorDataAsOf: string;
   goldReward: string;
+  trainingRole?: string;
   registeredAt?: string;
   registrationReference?: string | null;
 };
@@ -69,6 +70,8 @@ type MemberRegisterQuote = {
   totalCents: number;
   dueTodayCents: number;
   discountCents: number;
+  appliedRate?: string;
+  appliedLabel?: string;
 };
 type MemberRegisterProduct = {
   code: string;
@@ -2037,7 +2040,17 @@ function Schedules({ onError }: { onError: (message: string) => void }) {
   );
 }
 
-const emptyMember = { fullName: "", email: "", mobile: "", chapter: "", category: "", businessName: "", ticketType: "", regStatus: "updated" as Member["regStatus"], country: "", goldClub: false, sponsors2026: null as number | null, sponsorsAugDec2026: null as number | null, sponsorDataAsOf: "", goldReward: "" };
+const emptyMember = { fullName: "", email: "", mobile: "", chapter: "", category: "", businessName: "", ticketType: "", regStatus: "updated" as Member["regStatus"], country: "", goldClub: false, sponsors2026: null as number | null, sponsorsAugDec2026: null as number | null, sponsorDataAsOf: "", goldReward: "", trainingRole: "" };
+
+const trainingRoles = [
+  { value: "director", label: "Training Director · 25%" },
+  { value: "regional", label: "Regional Training Director · 50%" },
+  { value: "national", label: "National Training Director · 75%" },
+];
+
+function trainingRoleLabel(role: string | undefined) {
+  return trainingRoles.find((item) => item.value === role)?.label || "";
+}
 
 type Chapter = { id: number; name: string };
 
@@ -2238,6 +2251,7 @@ function MemberBankRegisterDialog({
                 {quote.discountCents > 0 ? ` · Gold saves ${money(quote.discountCents, quote.currency)}` : ""}
                 {" · "}Ticket total {money(quote.totalCents, quote.currency)}
               </p>
+              {quote.appliedLabel ? <p className="m-0 mt-1 text-[#5C5C63]">Lowest rate: {quote.appliedLabel}</p> : null}
               {quote.goldReward && quote.goldReward !== "GOLD_NONE" ? (
                 <p className="m-0 mt-1 text-[#5C5C63]">Gold reward: {quote.goldReward.replace("GOLD_", "")}</p>
               ) : null}
@@ -2695,6 +2709,12 @@ function Members({
           <Field label="Sponsors 2026"><input className={field} type="number" min="0" value={form.sponsors2026 ?? ""} onChange={(event) => setForm({ ...form, sponsors2026: event.target.value === "" ? null : Number(event.target.value) })} /></Field>
           <Field label="Sponsors Aug–Dec 2026"><input className={field} type="number" min="0" value={form.sponsorsAugDec2026 ?? ""} onChange={(event) => setForm({ ...form, sponsorsAugDec2026: event.target.value === "" ? null : Number(event.target.value) })} /></Field>
           <Field label="Sponsor data as of"><input className={field} type="date" value={form.sponsorDataAsOf} onChange={(event) => setForm({ ...form, sponsorDataAsOf: event.target.value })} /></Field>
+          <Field label="Training director">
+            <select className={field} value={form.trainingRole || ""} onChange={(event) => setForm({ ...form, trainingRole: event.target.value })}>
+              <option value="">None</option>
+              {trainingRoles.map((role) => <option key={role.value} value={role.value}>{role.label}</option>)}
+            </select>
+          </Field>
           <Field label="Gold reward">
             <select className={field} value={form.goldReward} onChange={(event) => setForm({ ...form, goldReward: event.target.value })}>
               <option value="">None</option>
@@ -2707,14 +2727,14 @@ function Members({
             <TagPicker tags={tags} selectedIds={selectedTagIds} onChange={(ids) => { saveTags(ids).catch(() => undefined); }} onCreate={createTag} lockManaged />
             <p className="m-0 text-[13px] text-[#5C5C63]">{editor === "add" ? "Tags are saved when you add the member." : "Clicking a tag saves it on this member. Payment tags update automatically."}</p>
           </div>
-          <p className="m-0 text-[13px] text-[#5C5C63] sm:col-span-2">CSV columns: name, email, mobile, chapter, category, business name, ticket type, reg status, country, gold club member.</p>
+          <p className="m-0 text-[13px] text-[#5C5C63] sm:col-span-2">CSV columns: name, email, mobile, chapter, category, business name, ticket type, reg status, country, gold club member, training director.</p>
           <div className="flex gap-2 sm:col-span-2">
             <button type="submit" className={buttonClass}>{editor === "add" ? "Add member" : "Save member"}</button>
             <button type="button" className={ghostButton} onClick={() => { setEditor(null); setSelectedTagIds([]); }}>Back</button>
           </div>
         </form>
       ) : null}
-      <DataTable columns={["", "Date / time", "Name", "Email", "Mobile", "Chapter", "Category", "Business", "Ticket", "Status", "Country", "Gold club", "Tags"]} empty={empty}>
+      <DataTable columns={["", "Date / time", "Name", "Email", "Mobile", "Chapter", "Category", "Business", "Ticket", "Status", "Country", "Gold club", "Director", "Tags"]} empty={empty}>
         {pageRows.map((row) => (
           <tr key={row.id}>
             <td className={`${tdClass} whitespace-nowrap`}>
@@ -2756,6 +2776,7 @@ function Members({
             <td className={tdClass}>{titleCase(row.regStatus)}</td>
             <td className={tdClass}>{row.country}</td>
             <td className={tdClass}>{row.goldClub ? "Yes" : ""}</td>
+            <td className={tdClass}>{trainingRoleLabel(row.trainingRole)}</td>
             <td className={tdClass}>{(memberTags[row.id] || []).map((id) => tags.find((tag) => tag.id === id)?.label).filter(Boolean).join(", ")}</td>
           </tr>
         ))}

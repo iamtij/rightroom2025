@@ -366,6 +366,24 @@ type FoundMember = {
   memberToken?: string;
   goldClub?: boolean;
   gold?: GoldOffer;
+  training?: TrainingOffer | null;
+};
+
+type RateRow = { source: string; label: string; cents: number; applied: boolean };
+type RateComparisonQuote = {
+  applied: "promo" | "gold" | "training" | "coupon";
+  totalCents: number;
+  appliedLabel: string;
+  allowsInstallment: boolean;
+  rows: RateRow[];
+};
+type TrainingOffer = {
+  role: string;
+  label: string;
+  percent: number;
+  regularCents: number;
+  rateCents: number;
+  products: Record<string, RateComparisonQuote>;
 };
 
 type GoldTierCheck = { code: string; label: string; met: boolean; applied: boolean; progress: string };
@@ -576,6 +594,33 @@ function EventDetails() {
       <p className="m-0 text-[14px] leading-snug text-[#64666A]">
         June 16–17, 2027 <span aria-hidden="true">|</span> Newport, Pasay City
       </p>
+    </div>
+  );
+}
+
+function memberRateComparison(member: FoundMember | null | undefined, code: string) {
+  return member?.training?.products?.[code] || null;
+}
+
+function RateComparison({ comparison, currency }: { comparison: RateComparisonQuote; currency: Currency }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div>
+        <p className="m-0 text-[12px] font-bold tracking-[0.08em] text-[#5C5C63] uppercase">You pay</p>
+        <p className="m-0 font-archivo text-[32px] leading-none font-extrabold text-[#A8131F]">{money(comparison.totalCents, currency)}</p>
+        <p className="m-0 mt-1 text-sm text-[#2A2A2E]">{comparison.appliedLabel}</p>
+      </div>
+      <div className="flex flex-col rounded-[14px] border border-[#E4E1DC] bg-white px-4 py-1">
+        {comparison.rows.map((row) => (
+          <div key={`${row.source}-${row.label}`} className="flex items-center justify-between gap-3 border-t border-[#F0EDE8] py-2.5 first:border-t-0">
+            <span className={`min-w-0 text-sm leading-snug ${row.applied ? "font-bold text-[#141416]" : "text-[#5C5C63]"}`}>{row.label}</span>
+            <span className="flex shrink-0 items-center gap-2">
+              <span className={row.applied ? "font-bold" : "text-[#5C5C63]"}>{money(row.cents, currency)}</span>
+              {row.applied ? <span className="rounded-full bg-[#141416] px-2 py-0.5 text-[11px] font-bold tracking-[0.04em] text-white uppercase">Applied</span> : null}
+            </span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1335,7 +1380,9 @@ function RegistrationWizard() {
 
   function continueTicket() {
     if (!checkoutTier()) return;
-    if (plan === "installment" && !installmentTest && !agreed) {
+    const comparison = memberRateComparison(member, tier?.code || "");
+    if (comparison && comparison.applied !== "promo") setPlan("full");
+    if (plan === "installment" && !installmentTest && !agreed && !(comparison && comparison.applied !== "promo")) {
       setTicketError("Tick the 15-day agreement to pay in installments.");
       return;
     }
@@ -1394,7 +1441,10 @@ function RegistrationWizard() {
       );
       return;
     }
-    const useInstallment = plan === "installment" && Boolean(charging.installmentCents) && charging.rows.length > 0;
+    const comparison = memberRateComparison(member, charging.code);
+    const trainingLocks = Boolean(comparison && comparison.applied !== "promo");
+    const couponWins = Boolean(coupon && trainingLocks && coupon.totalCents < (comparison?.totalCents || 0));
+    const useInstallment = !trainingLocks && plan === "installment" && Boolean(charging.installmentCents) && charging.rows.length > 0;
     const peso = charging.currency === "PHP";
     if (peso && channel === "upay" && upayCheckout.checkoutMode === "pending_partner_api") {
       setPayError("UnionBank UPay needs Developer Portal credentials (client ID and secret) before checkout can open. The biller link alone shows a Processing Error on UnionBank's site.");
@@ -1432,7 +1482,7 @@ function RegistrationWizard() {
         chapter: attendee.chapter,
         invitedBy: attendee.invitedBy,
         attendeeType: attendee.audience,
-        couponCode: plan === "full" ? coupon?.code || "" : "",
+        couponCode: trainingLocks ? (couponWins ? coupon?.code || "" : "") : plan === "full" ? coupon?.code || "" : "",
         memberToken: memberProof || undefined,
         challenge: challengeToken,
         companyWebsite,
@@ -1891,11 +1941,16 @@ function RegistrationWizard() {
 
   if (step === "ticket" && attendee && tier) {
     const charging = checkoutTier();
+    const comparison = memberRateComparison(member, tier.code);
+    const trainingLocks = Boolean(comparison && comparison.applied !== "promo");
     const goldQuote = member?.gold?.products?.[tier.code];
-    const goldOn = Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote);
+    const goldOn = !trainingLocks && Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote);
     const goldFull = goldOn ? goldQuote?.full : null;
     const goldInstallment = goldOn ? goldQuote?.installment : null;
-    const dueToday = goldOn
+    const claimFree = Boolean(goldOn && member?.gold?.code === "GOLD_FREE") || Boolean(trainingLocks && comparison?.applied === "gold" && member?.gold?.code === "GOLD_FREE");
+    const dueToday = trainingLocks
+      ? comparison?.totalCents || 0
+      : goldOn
       ? plan === "installment" && goldInstallment?.rows[0]
         ? goldInstallment.rows[0].amountCents
         : goldFull?.totalCents || 0
@@ -1907,7 +1962,7 @@ function RegistrationWizard() {
         step={2}
         goldClub={Boolean(member?.gold?.club)}
         onManage={openManage}
-        footer={goldOn && member?.gold?.code === "GOLD_FREE" ? (
+        footer={claimFree ? (
           <div className="flex flex-col gap-3">
             {turnstileSiteKey ? (
               <Turnstile key={turnstileMountKey} siteKey={turnstileSiteKey} onToken={applyTurnstileToken} onBlocked={setTurnstileBlocked} />
@@ -1918,9 +1973,10 @@ function RegistrationWizard() {
           <PrimaryButton onClick={continueTicket}>Continue to payment · {money(dueToday, charging?.currency || tier.currency)} today</PrimaryButton>
         )}
       >
-        <button type="button" className="self-start text-sm text-[#A8131F]" onClick={() => setStep(goldOn ? "reward" : attendee.audience === "member" ? "member" : "guest")}>← Back</button>
+        <button type="button" className="self-start text-sm text-[#A8131F]" onClick={() => setStep(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" ? "reward" : attendee.audience === "member" ? "member" : "guest")}>← Back</button>
         <h1 className="m-0 font-archivo text-[26px] leading-[1.1] font-extrabold">Your ticket</h1>
-        <LevNote pose="wink" label="Lev with a tip">
+        {comparison ? <RateComparison comparison={comparison} currency={tier.currency} /> : null}
+        {comparison ? null : <LevNote pose="wink" label="Lev with a tip">
           {goldOn && member?.gold?.code === "GOLD_FREE" ? (
             <>Your Gold Club reward covers this ticket.</>
           ) : premium > 0 ? (
@@ -1930,14 +1986,18 @@ function RegistrationWizard() {
           ) : (
             <>One payment of <MoneyText text={money(dueToday, charging?.currency || tier.currency)} /> covers your seat.</>
           )}
-        </LevNote>
-        <div className="flex flex-col gap-1.5 rounded-[14px] bg-[#141416] p-4 text-[#F6F4F1]">
+        </LevNote>}
+        {trainingLocks ? (
+          claimFree ? <p className="m-0 text-[15px] leading-snug text-[#2A2A2E]">Your Gold Club reward covers this ticket. Claim it and your QR ticket is ready.</p> : null
+        ) : (
+        <>
+        {comparison ? null : <div className="flex flex-col gap-1.5 rounded-[14px] bg-[#141416] p-4 text-[#F6F4F1]">
           <div className="flex items-center justify-between gap-3">
             <span className="font-archivo text-xl font-extrabold">{charging?.name}</span>
             <span className="rounded-full bg-[#D0202E] px-2.5 py-1 text-[11px] font-bold tracking-[0.1em] text-white uppercase">{charging ? paymentStatus(charging).badge : ""}</span>
           </div>
           <span className="text-sm text-[#C9C7C2]">{charging ? paymentStatus(charging).line : ""}</span>
-        </div>
+        </div>}
         {goldOn && member?.gold?.code === "GOLD_FREE" ? (
           <p className="m-0 text-[15px] leading-snug text-[#2A2A2E]">Your Gold Club reward covers this ticket. Claim it and your QR ticket is ready.</p>
         ) : (
@@ -2023,6 +2083,8 @@ function RegistrationWizard() {
             </span>
           </label>
         ) : null}
+        </>
+        )}
         {ticketError ? <p className="m-0 text-sm text-[#A8131F]">{ticketError}</p> : null}
         {plan !== "test" && !charging.onSale ? <p className="m-0 text-[13px] text-[#5C5C63]">Payment is locked. This screen shows the price. No card is charged.</p> : null}
       </Frame>
@@ -2066,13 +2128,20 @@ function RegistrationWizard() {
 
   if (step === "pay" && attendee && tier) {
     const charging = checkoutTier() || tier;
+    const comparison = memberRateComparison(member, tier.code);
+    const trainingLocks = Boolean(comparison && comparison.applied !== "promo");
     const applied = plan === "full" ? coupon : null;
+    const couponWins = Boolean(applied && trainingLocks && applied.totalCents < (comparison?.totalCents || 0));
     const goldQuote = member?.gold?.products?.[tier.code];
-    const goldOn = Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote);
+    const goldOn = !trainingLocks && Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote);
     const goldSelected = goldOn ? (plan === "installment" ? goldQuote?.installment : goldQuote?.full) : null;
-    const listTotal = goldSelected ? goldSelected.listCents : plan === "installment" && tier.installmentCents ? tier.installmentCents : charging.fullCents;
-    const rewardTotal = goldSelected ? goldSelected.totalCents : listTotal;
-    const dueToday = applied
+    const listTotal = trainingLocks
+      ? comparison?.totalCents || 0
+      : goldSelected ? goldSelected.listCents : plan === "installment" && tier.installmentCents ? tier.installmentCents : charging.fullCents;
+    const rewardTotal = trainingLocks ? comparison?.totalCents || 0 : goldSelected ? goldSelected.totalCents : listTotal;
+    const dueToday = trainingLocks
+      ? (couponWins ? applied?.dueTodayCents || 0 : comparison?.totalCents || 0)
+      : applied
       ? applied.dueTodayCents
       : goldSelected
         ? plan === "installment" ? goldSelected.rows[0]?.amountCents || 0 : goldSelected.totalCents
@@ -2183,7 +2252,12 @@ function RegistrationWizard() {
                 {couponBusy ? "Checking" : "Apply"}
               </button>
             </div>
-            {applied ? (
+            {applied && trainingLocks && !couponWins ? (
+              <p className="m-0 text-sm text-[#3A3A40]">
+                {applied.code} is higher than the rate already applied, so {money(comparison?.totalCents || 0, charging.currency)} stays the price.{" "}
+                <button type="button" className="font-semibold text-[#A8131F]" onClick={clearCoupon}>Remove</button>
+              </p>
+            ) : applied ? (
               <p className="m-0 text-sm text-[#3A3A40]">
                 {applied.code} applied.{" "}
                 <button type="button" className="font-semibold text-[#A8131F]" onClick={clearCoupon}>Remove</button>
@@ -2194,7 +2268,7 @@ function RegistrationWizard() {
         ) : null}
         <div className="flex flex-col rounded-[14px] border border-[#E4E1DC] bg-white px-4 py-2">
           <Row label="Attendee" value={attendee.fullName} />
-          <Row label={`${charging.name} · ${plan === "installment" ? "installment" : "one payment"}`} value={`${money(goldSelected ? rewardTotal : listTotal, charging.currency)} total`} />
+          <Row label={trainingLocks ? comparison?.appliedLabel || "Your rate" : `${charging.name} · ${plan === "installment" ? "installment" : "one payment"}`} value={`${money(trainingLocks ? rewardTotal : goldSelected ? rewardTotal : listTotal, charging.currency)} total`} />
           {goldSelected && goldSelected.discountCents > 0 ? (
             <Row label={`★ Gold Club reward · ${member?.gold?.shortLabel}`} value={`− ${money(goldSelected.discountCents, charging.currency)}`} />
           ) : null}

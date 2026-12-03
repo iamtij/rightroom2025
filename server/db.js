@@ -618,6 +618,7 @@ function migrate(db) {
   if (!memberColumns.has("sponsors_aug_dec_2026")) db.exec("ALTER TABLE members ADD COLUMN sponsors_aug_dec_2026 INTEGER");
   if (!memberColumns.has("sponsor_data_as_of")) db.exec("ALTER TABLE members ADD COLUMN sponsor_data_as_of TEXT");
   if (!memberColumns.has("gold_reward")) db.exec("ALTER TABLE members ADD COLUMN gold_reward TEXT");
+  if (!memberColumns.has("training_role")) db.exec("ALTER TABLE members ADD COLUMN training_role TEXT");
   const registrationRewardColumns = [
     ["gold_club", "INTEGER NOT NULL DEFAULT 0"],
     ["gold_reward_at", "TEXT"],
@@ -625,6 +626,9 @@ function migrate(db) {
     ["gold_reward_status", "TEXT"],
     ["gold_list_cents", "INTEGER"],
     ["gold_discount_cents", "INTEGER"],
+    ["training_role", "TEXT"],
+    ["training_rate_cents", "INTEGER"],
+    ["applied_rate", "TEXT"],
     ["refund_due", "INTEGER NOT NULL DEFAULT 0"],
     ["refund_amount_cents", "INTEGER NOT NULL DEFAULT 0"],
   ];

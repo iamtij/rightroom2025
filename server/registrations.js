@@ -5,6 +5,7 @@ import { hitpayRewardPurpose, pricePlan, resolveGoldReward, scheduleNoteFromInst
 import { syncRosterTickets } from "./members.js";
 import { stagingTestRegistrationAllowed } from "./staging-early-payments.js";
 import { addDays, manilaParts } from "./time.js";
+import { REGULAR_CENTS, buildComparison, trainingApplies, trainingOffer } from "./training-director.js";
 
 export { hitpayRewardPurpose, scheduleNoteFromInstallments };
 
@@ -193,6 +194,76 @@ export function getEntryPass(db, qrToken) {
   };
 }
 
+function stampTraining(db, registrationId, member, appliedRate) {
+  const training = trainingOffer(member);
+  if (!training) return;
+  db.prepare(`
+    UPDATE registrations
+    SET training_role = ?, training_rate_cents = ?, applied_rate = ?
+    WHERE id = ?
+  `).run(training.role, training.rateCents, appliedRate, registrationId);
+}
+
+function trainingDecision(db, input, product, member) {
+  if (!trainingApplies(product, member)) return null;
+  const training = trainingOffer(member);
+  const goldReward = resolveGoldReward(member);
+  const fullSchedule = [{ kind: "full", due_on: input.registeredOn || null, amount_cents: product.full_price_cents }];
+  const gold = goldReward === "GOLD_NONE" ? null : pricePlan(fullSchedule, goldReward, product.currency);
+  const comparison = buildComparison({
+    promoCents: product.full_price_cents,
+    promoLabel: product.name,
+    training,
+    gold: gold ? { code: goldReward, totalCents: gold.totalCents } : null,
+  });
+  const couponCode = String(input.couponCode || "").trim();
+  if (couponCode) {
+    const quoted = priceCoupon(db, {
+      code: couponCode,
+      productCode: product.code,
+      paymentPlan: "full",
+      email: input.email,
+      today: input.registeredOn,
+      registeredOn: input.registeredOn,
+    });
+    if (quoted.error) return { error: quoted.error };
+    if (quoted.code && quoted.totalCents < comparison.totalCents) {
+      return { mode: "coupon", comparison, training, goldReward, quoted };
+    }
+  }
+  if (comparison.applied === "promo") return { mode: "promo", comparison, training, goldReward };
+  if (comparison.applied === "gold") {
+    return {
+      mode: "gold",
+      comparison,
+      training,
+      goldReward,
+      gold,
+      amounts: gold.rows.map((row, index) => ({
+        ...fullSchedule[index],
+        amount_cents: row.amountCents,
+        list_amount_cents: row.listAmountCents,
+        covered: row.covered,
+      })),
+      totalCents: gold.totalCents,
+    };
+  }
+  return {
+    mode: "training",
+    comparison,
+    training,
+    goldReward,
+    amounts: [{
+      kind: "full",
+      due_on: input.registeredOn || null,
+      amount_cents: training.rateCents,
+      list_amount_cents: REGULAR_CENTS,
+      covered: false,
+    }],
+    totalCents: training.rateCents,
+  };
+}
+
 function memberForInput(db, input) {
   if (input.member?.id) return input.member;
   const email = String(input.email || "").trim().toLowerCase();
@@ -233,40 +304,66 @@ export function createRegistration(db, input) {
       throw new Error("This ticket has no installment schedule");
     }
     const member = memberForInput(db, input);
-    const goldReward = member ? resolveGoldReward(member) : "GOLD_NONE";
-    const priced = goldReward !== "GOLD_NONE"
-      ? priceCoupon(db, {
+    const decision = member ? trainingDecision(db, input, product, member) : null;
+    if (decision?.error) throw new Error(decision.error);
+    const replaced = decision && decision.mode !== "promo" ? decision : null;
+    const paymentPlan = replaced ? "full" : input.paymentPlan;
+    const goldReward = replaced ? decision.goldReward : member ? resolveGoldReward(member) : "GOLD_NONE";
+    let priced = replaced?.mode === "coupon" ? null : replaced ? { code: "", amounts: decision.amounts } : null;
+    if (replaced?.mode === "coupon") {
+      priced = claimCoupon(db, {
+        code: input.couponCode,
         productCode: input.productCode,
-        paymentPlan: input.paymentPlan,
+        paymentPlan: "full",
+        email: input.email,
+        today: input.registeredOn,
         registeredOn: input.registeredOn,
-      })
-      : input.couponCode
-        ? claimCoupon(db, {
-          code: input.couponCode,
+      });
+      if (priced.error) throw new Error(priced.error);
+    }
+    if (!priced) {
+      priced = goldReward !== "GOLD_NONE"
+        ? priceCoupon(db, {
           productCode: input.productCode,
-          paymentPlan: input.paymentPlan,
-          email: input.email,
-          today: input.registeredOn,
+          paymentPlan,
           registeredOn: input.registeredOn,
         })
-        : priceCoupon(db, {
-          productCode: input.productCode,
-          paymentPlan: input.paymentPlan,
-          registeredOn: input.registeredOn,
-        });
+        : input.couponCode
+          ? claimCoupon(db, {
+            code: input.couponCode,
+            productCode: input.productCode,
+            paymentPlan,
+            email: input.email,
+            today: input.registeredOn,
+            registeredOn: input.registeredOn,
+          })
+          : priceCoupon(db, {
+            productCode: input.productCode,
+            paymentPlan,
+            registeredOn: input.registeredOn,
+          });
+    }
     if (priced.error) throw new Error(priced.error);
-    const gold = goldReward === "GOLD_NONE"
-      ? null
-      : pricePlan(priced.amounts, goldReward, product.currency);
-    const amounts = gold
-      ? gold.rows.map((row, index) => ({
-        ...priced.amounts[index],
-        amount_cents: row.amountCents,
-        list_amount_cents: row.listAmountCents,
-        covered: row.covered,
-      }))
-      : priced.amounts;
-    const totalCents = gold ? gold.totalCents : priced.totalCents;
+    const gold = replaced
+      ? (decision.mode === "gold" ? decision.gold : null)
+      : goldReward === "GOLD_NONE"
+        ? null
+        : pricePlan(priced.amounts, goldReward, product.currency);
+    const amounts = replaced
+      ? (decision.mode === "coupon"
+        ? priced.amounts
+        : decision.amounts)
+      : gold
+        ? gold.rows.map((row, index) => ({
+          ...priced.amounts[index],
+          amount_cents: row.amountCents,
+          list_amount_cents: row.listAmountCents,
+          covered: row.covered,
+        }))
+        : priced.amounts;
+    const totalCents = replaced
+      ? (decision.mode === "coupon" ? priced.totalCents : decision.totalCents)
+      : gold ? gold.totalCents : priced.totalCents;
     if (totalCents === 0 && goldReward !== "GOLD_FREE") {
       const error = new Error("That coupon can't cover the full ticket.");
       error.status = 400;
@@ -282,7 +379,7 @@ export function createRegistration(db, input) {
     `).run(
       reference(),
       product.id,
-      input.paymentPlan,
+      paymentPlan,
       input.fullName.trim(),
       input.email.trim().toLowerCase(),
       input.mobile.trim(),
@@ -323,7 +420,11 @@ export function createRegistration(db, input) {
         covered ? "waived" : "due",
       );
     });
-    if (goldReward === "GOLD_FREE") {
+    if (decision) {
+      const appliedRate = replaced ? decision.mode : (priced.code ? "coupon" : "promo");
+      stampTraining(db, result.lastInsertRowid, member, appliedRate);
+    }
+    if (goldReward === "GOLD_FREE" && (!replaced || decision.mode === "gold")) {
       db.prepare(`
         UPDATE registrations
         SET qr_token = ?, fully_paid_at = ?, plan_status = 'fully_paid'

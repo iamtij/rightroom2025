@@ -1,4 +1,5 @@
 import { formatLongDate, manilaParts } from "./time.js";
+import { keepTrainingRate } from "./training-director.js";
 
 export const GOLD_FINAL_ON = "2027-01-01";
 const RANK = { GOLD_NONE: 0, GOLD_3000: 1, GOLD_50: 2, GOLD_FREE: 3 };
@@ -172,6 +173,38 @@ function applyUpgrade(db, registrationId, nextReward) {
   `).get(registrationId);
   const items = db.prepare("SELECT * FROM registration_installments WHERE registration_id = ? ORDER BY sequence").all(registrationId);
   if (!registration || !items.length) return;
+  if (registration.applied_rate === "training" && registration.training_rate_cents != null) {
+    const product = db.prepare("SELECT full_price_cents, currency FROM ticket_products WHERE id = ?").get(registration.product_id);
+    const goldOnPromo = pricePlan([{ kind: "full", amount_cents: product.full_price_cents }], nextReward, product.currency);
+    if (keepTrainingRate(registration.training_rate_cents, goldOnPromo.totalCents)) {
+      db.prepare("UPDATE registrations SET gold_reward_current = ? WHERE id = ?").run(nextReward, registration.id);
+      return;
+    }
+    const first = items[0];
+    const status = goldOnPromo.totalCents === 0 ? "waived" : first.amount_paid_cents >= goldOnPromo.totalCents && first.amount_paid_cents > 0 ? "paid" : "due";
+    db.prepare("UPDATE registration_installments SET amount_cents = ?, list_amount_cents = ?, status = ? WHERE id = ?")
+      .run(goldOnPromo.totalCents, product.full_price_cents, status, first.id);
+    const waive = db.prepare("UPDATE registration_installments SET amount_cents = 0, status = 'waived' WHERE id = ?");
+    for (const item of items.slice(1)) waive.run(item.id);
+    const paid = items.reduce((sum, item) => sum + item.amount_paid_cents, 0);
+    const refund = Math.max(0, paid - goldOnPromo.totalCents);
+    db.prepare(`
+      UPDATE registrations
+      SET amount_due_cents = ?, gold_reward_current = ?, gold_list_cents = ?, gold_discount_cents = ?,
+          applied_rate = 'gold', refund_due = ?, refund_amount_cents = ?
+      WHERE id = ?
+    `).run(goldOnPromo.totalCents, nextReward, goldOnPromo.listCents, goldOnPromo.discountCents, refund > 0 ? 1 : 0, refund, registration.id);
+    if (goldOnPromo.totalCents === 0) {
+      db.prepare(`
+        UPDATE registrations
+        SET qr_token = COALESCE(qr_token, lower(hex(randomblob(16)))),
+            fully_paid_at = COALESCE(fully_paid_at, datetime('now')),
+            plan_status = 'fully_paid'
+        WHERE id = ?
+      `).run(registration.id);
+    }
+    return;
+  }
   const priced = pricePlan(items.map((item) => ({
     kind: item.kind,
     due_on: item.due_on,

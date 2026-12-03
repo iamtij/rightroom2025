@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "crypto";
 import { memberGoldOffer, pricePlan, resolveGoldReward, syncMemberRewards } from "./gold-club.js";
+import { buildComparison, normalizeTrainingRole, trainingApplies, trainingOffer } from "./training-director.js";
 import { priceCoupon } from "./coupons.js";
 import { cancelRegistration, createRegistration, findRegistrationByContact, recordPayment, registrationHasRecordedPayment } from "./registrations.js";
 import { manilaParts } from "./time.js";
@@ -108,7 +109,7 @@ function memberFromRecord(record) {
   if (!fullName || !email || !mobile) return null;
   const status = pick(record, ["reg status", "reg_status", "status"]).toLowerCase();
   const gold = pick(record, ["gold club member", "gold club", "gold_club", "gold"]).toLowerCase();
-  return {
+  const member = {
     fullName,
     email,
     mobile,
@@ -120,6 +121,9 @@ function memberFromRecord(record) {
     country: pick(record, ["country"]),
     goldClub: ["1", "true", "yes", "y"].includes(gold),
   };
+  const roleHeader = ["training director", "training_director", "training role", "training_role"].find((key) => Object.prototype.hasOwnProperty.call(record, key));
+  if (roleHeader) member.trainingRole = pick(record, [roleHeader]);
+  return member;
 }
 
 function pick(record, keys) {
@@ -194,6 +198,12 @@ export function saveMember(db, input) {
     rewardOrNull(input.goldReward),
     "",
   );
+  if (Object.prototype.hasOwnProperty.call(input, "trainingRole")) {
+    db.prepare("UPDATE members SET training_role = ? WHERE email = ?").run(
+      normalizeTrainingRole(input.trainingRole) || null,
+      input.email.trim().toLowerCase(),
+    );
+  }
   syncRosterTickets(db, { email: input.email, mobile: input.mobile });
   const saved = db.prepare("SELECT * FROM members WHERE email = ?").get(input.email.trim().toLowerCase());
   if (saved) {
@@ -236,7 +246,7 @@ export function updateMemberRecord(db, id, input) {
     UPDATE members SET
       full_name = ?, email = ?, mobile = ?, phone_key = ?, chapter = ?, category = ?, business_name = ?,
       ticket_type = ?, reg_status = ?, country = ?, gold_club = ?, sponsors_2026 = ?, sponsors_aug_dec_2026 = ?,
-      sponsor_data_as_of = ?, gold_reward = ?, registered_at = ?, updated_at = datetime('now')
+      sponsor_data_as_of = ?, gold_reward = ?, training_role = ?, registered_at = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(
     fullName,
@@ -254,6 +264,7 @@ export function updateMemberRecord(db, id, input) {
     countOrNull(input.sponsorsAugDec2026),
     blank(input.sponsorDataAsOf),
     rewardOrNull(input.goldReward),
+    normalizeTrainingRole(input.trainingRole) || null,
     "",
     existing.id,
   );
@@ -348,6 +359,55 @@ function defaultLocalProductCode(db, today = manilaParts().date) {
   return (inWindow || products[0])?.code || "first_mover";
 }
 
+function memberTrainingOffer(db, member) {
+  const training = trainingOffer(member);
+  if (!training) return null;
+  const goldReward = resolveGoldReward(member);
+  const products = {};
+  for (const code of ["first_mover", "early_bird", "regular"]) {
+    const product = db.prepare("SELECT * FROM ticket_products WHERE code = ?").get(code);
+    if (!product) continue;
+    const gold = goldReward === "GOLD_NONE"
+      ? null
+      : pricePlan([{ kind: "full", amount_cents: product.full_price_cents }], goldReward, product.currency);
+    const comparison = buildComparison({
+      promoCents: product.full_price_cents,
+      promoLabel: product.name,
+      training,
+      gold: gold ? { code: goldReward, totalCents: gold.totalCents } : null,
+    });
+    products[code] = {
+      ...comparison,
+      allowsInstallment: comparison.applied === "promo" && Boolean(product.allows_installment),
+    };
+  }
+  return { ...training, products };
+}
+
+function trainingFullQuote(db, member, product, today) {
+  if (!trainingApplies(product, member)) return null;
+  const offer = memberTrainingOffer(db, member);
+  const comparison = offer?.products?.[product.code];
+  if (!comparison || comparison.applied === "promo") return null;
+  const goldReward = resolveGoldReward(member);
+  return {
+    productCode: product.code,
+    productName: product.name,
+    currency: product.currency,
+    paymentPlan: "full",
+    allowsInstallment: false,
+    goldReward,
+    appliedRate: comparison.applied,
+    appliedLabel: comparison.appliedLabel,
+    listCents: comparison.applied === "training" ? offer.regularCents : product.full_price_cents,
+    totalCents: comparison.totalCents,
+    dueTodayCents: comparison.totalCents,
+    discountCents: comparison.applied === "gold"
+      ? Math.max(0, product.full_price_cents - comparison.totalCents)
+      : 0,
+  };
+}
+
 function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaParts().date) {
   const product = db.prepare("SELECT * FROM ticket_products WHERE code = ? AND active = 1").get(productCode);
   if (!product) return { error: "Unknown ticket", status: 400 };
@@ -355,6 +415,14 @@ function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaPar
   if (paymentPlan === "installment" && !product.allows_installment) {
     return { error: "This ticket is paid in full", status: 400 };
   }
+  const trainingQuote = paymentPlan === "full" ? trainingFullQuote(db, member, product, today) : null;
+  if (paymentPlan === "installment" && trainingApplies(product, member)) {
+    const offer = memberTrainingOffer(db, member);
+    if (offer?.products?.[product.code] && offer.products[product.code].applied !== "promo") {
+      return { error: "This ticket is paid in full", status: 400 };
+    }
+  }
+  if (trainingQuote) return trainingQuote;
   const priced = priceCoupon(db, {
     productCode,
     paymentPlan,
@@ -370,6 +438,7 @@ function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaPar
   const dueTodayCents = gold
     ? (gold.rows.find((row) => !row.covered)?.amountCents ?? 0)
     : priced.dueTodayCents;
+  const comparison = trainingApplies(product, member) ? memberTrainingOffer(db, member)?.products?.[product.code] : null;
   return {
     productCode: product.code,
     productName: product.name,
@@ -377,6 +446,8 @@ function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaPar
     paymentPlan,
     allowsInstallment: Boolean(product.allows_installment),
     goldReward,
+    appliedRate: paymentPlan === "full" ? comparison?.applied : undefined,
+    appliedLabel: paymentPlan === "full" ? comparison?.appliedLabel : undefined,
     listCents: gold ? gold.listCents : priced.listCents,
     totalCents,
     dueTodayCents,
@@ -392,14 +463,14 @@ export function memberRegisterOptions(db, memberId) {
   const defaultProductCode = defaultLocalProductCode(db, today);
   const products = localTicketProducts(db).map((product) => {
     const full = quoteMemberPlan(db, row, product.code, "full", today);
-    const installment = product.allows_installment
+    const installment = product.allows_installment && (!full || full.appliedRate == null || full.appliedRate === "promo")
       ? quoteMemberPlan(db, row, product.code, "installment", today)
       : null;
     return {
       code: product.code,
       name: product.name,
       currency: product.currency,
-      allowsInstallment: Boolean(product.allows_installment),
+      allowsInstallment: Boolean(product.allows_installment) && Boolean(installment && !installment.error),
       inSalesWindow: today >= product.sales_start && today <= product.sales_end,
       salesStart: product.sales_start,
       salesEnd: product.sales_end,
@@ -571,6 +642,7 @@ export function lookupMember(db, query) {
     missing,
     goldClub: Boolean(row.gold_club),
     gold: memberGoldOffer(db, row),
+    training: memberTrainingOffer(db, row),
   };
 }
 
@@ -608,6 +680,7 @@ function presentMember(row, registration = null) {
     sponsorsAugDec2026: row.sponsors_aug_dec_2026 == null ? null : Number(row.sponsors_aug_dec_2026),
     sponsorDataAsOf: row.sponsor_data_as_of || "",
     goldReward: row.gold_reward || "",
+    trainingRole: row.training_role || "",
     registeredAt: owned?.createdAt || row.registered_at || "",
     registrationReference: owned?.reference || null,
   };
