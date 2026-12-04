@@ -7,7 +7,7 @@ import {
   stagingTestRegistrationAllowed,
 } from "./staging-early-payments.js";
 import { beginMfaSetup, clearSessionCookie, cookieValue, readMfaSetup, readSession, revokeSession, seedAdmin, sessionCookie, signSession, verifyPassword, verifyTotp } from "./auth.js";
-import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, recordPayment, resumeTokenMatches, updateBadge, updateRegistration } from "./registrations.js";
+import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, payInFullEligible, recordPayment, resumeTokenMatches, updateBadge, updateRegistration } from "./registrations.js";
 import { buildRegistrationsCsv, registrationsCsvFilename } from "./registration-csv.js";
 import { sendEntryPassForRegistration } from "./reminders.js";
 import { dashboardStats } from "./dashboard.js";
@@ -160,6 +160,7 @@ function present(registration, options = {}) {
     currency: registration.currency,
     totalCents: registration.amount_due_cents,
     balanceCents: registration.balance_cents,
+    canPayInFull: payInFullEligible(registration),
     status: registration.status,
     planStatus: registration.status === "cancelled" ? "cancelled" : registration.balance_cents === 0 ? "fully_paid" : registration.plan_status || "active",
     qrReady: entryPassEligible(registration),
@@ -632,7 +633,7 @@ export function createApi() {
     let registration;
     try {
       registration = createPublicRegistration(req.body || {});
-      const result = await startHitpayPayment(db(), registration, channel);
+      const result = await startHitpayPayment(db(), registration, channel, { payInFull: Boolean(req.body?.payInFull) });
       finishNewCheckout(res, sendHitpay, registration, result);
     } catch (error) {
       if (registration) discardUnopenedRegistration(db(), registration.id);
@@ -656,7 +657,7 @@ export function createApi() {
       res.status(400).json({ error: "Registration is not payable" });
       return;
     }
-    const result = await startHitpayPayment(db(), registration, channel);
+    const result = await startHitpayPayment(db(), registration, channel, { payInFull: Boolean(req.body?.payInFull) });
     sendHitpay(res, { ...result, ...ownerAccess(registration, resumeCredential(req)) }, false);
   });
 
@@ -671,7 +672,7 @@ export function createApi() {
       res.status(400).json({ error: "Registration is not payable" });
       return;
     }
-    const result = await startUpayPayment(db(), registration, req.body?.paymentMethod);
+    const result = await startUpayPayment(db(), registration, req.body?.paymentMethod, { payInFull: Boolean(req.body?.payInFull) });
     sendUpay(res, { ...result, ...ownerAccess(registration, resumeCredential(req)) }, false);
   });
 
@@ -685,7 +686,7 @@ export function createApi() {
     let registration;
     try {
       registration = createPublicRegistration(req.body || {});
-      const result = await startPaynamicsPayment(db(), registration, selection.pchannel);
+      const result = await startPaynamicsPayment(db(), registration, selection.pchannel, { payInFull: Boolean(req.body?.payInFull) });
       finishNewCheckout(res, sendPaynamics, registration, result);
     } catch (error) {
       if (registration) discardUnopenedRegistration(db(), registration.id);
@@ -709,7 +710,7 @@ export function createApi() {
       res.status(400).json({ error: "Registration is not payable" });
       return;
     }
-    const result = await startPaynamicsPayment(db(), registration, selection.pchannel);
+    const result = await startPaynamicsPayment(db(), registration, selection.pchannel, { payInFull: Boolean(req.body?.payInFull) });
     sendPaynamics(res, { ...result, ...ownerAccess(registration, resumeCredential(req)) }, false);
   });
 

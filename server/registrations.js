@@ -321,6 +321,46 @@ export function discardUnopenedRegistration(db, id) {
   return true;
 }
 
+export function payInFullEligible(registration) {
+  if (!registration || registration.payment_plan !== "installment") return false;
+  if (registration.balance_cents <= 0) return false;
+  const open = registration.installments.filter((item) => item.status !== "paid" && item.status !== "waived");
+  return open.length > 1;
+}
+
+/** Apply one gateway payment across every open installment (idempotent on externalReference). */
+export function recordPayInFullFromGateway(db, input) {
+  const externalReference = String(input.externalReference || "").trim();
+  if (!externalReference) throw new Error("Missing payment reference");
+  const prefix = `${externalReference}:`;
+  const existing = db.prepare("SELECT id FROM payments WHERE external_reference LIKE ? LIMIT 1").get(`${prefix}%`);
+  if (existing) return getRegistration(db, input.registrationId);
+
+  const registration = getRegistration(db, input.registrationId);
+  if (!registration || registration.status !== "confirmed") throw new Error("Registration is not payable");
+  if (input.amountCents !== registration.balance_cents) {
+    throw new Error("Payment does not match the amount still due");
+  }
+  let current = registration;
+  let guard = 0;
+  while (current.balance_cents > 0 && guard < 24) {
+    const due = current.installments.find((item) => item.status === "due");
+    if (!due) break;
+    const remaining = due.amount_cents - due.amount_paid_cents;
+    if (remaining <= 0) break;
+    current = recordPayment(db, {
+      registrationId: current.id,
+      installmentId: due.id,
+      amountCents: remaining,
+      method: input.method || null,
+      externalReference: `${externalReference}:${due.id}`,
+    });
+    guard += 1;
+  }
+  if (current.balance_cents !== 0) throw new Error("Payment allocation failed");
+  return current;
+}
+
 export function recordPayment(db, input) {
   const run = db.transaction(() => {
     const registration = getRegistration(db, input.registrationId);

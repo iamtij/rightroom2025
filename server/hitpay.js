@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import QRCode from "qrcode";
-import { getRegistration, recordPayment } from "./registrations.js";
+import { getRegistration, payInFullEligible, recordPayInFullFromGateway, recordPayment } from "./registrations.js";
 import { isChannelEnabled } from "./payment-channels.js";
 
 const QR_CAP = 3;
@@ -206,15 +206,28 @@ function settleHitpay(db, row) {
     const current = db.prepare("SELECT * FROM hitpay_payments WHERE id = ?").get(row.id);
     if (!current) return null;
     if (current.status === "paid") return getRegistration(db, current.registration_id);
-    const existing = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(current.session_id);
-    if (!existing) {
-      recordPayment(db, {
-        registrationId: current.registration_id,
-        installmentId: current.installment_id,
-        amountCents: current.amount_cents,
-        method: `hitpay:${current.channel}`,
-        externalReference: current.session_id,
-      });
+    if (current.pay_in_full) {
+      const prefix = `${current.session_id}:`;
+      const existing = db.prepare("SELECT id FROM payments WHERE external_reference LIKE ? LIMIT 1").get(`${prefix}%`);
+      if (!existing) {
+        recordPayInFullFromGateway(db, {
+          registrationId: current.registration_id,
+          amountCents: current.amount_cents,
+          method: `hitpay:${current.channel}`,
+          externalReference: current.session_id,
+        });
+      }
+    } else {
+      const existing = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(current.session_id);
+      if (!existing) {
+        recordPayment(db, {
+          registrationId: current.registration_id,
+          installmentId: current.installment_id,
+          amountCents: current.amount_cents,
+          method: `hitpay:${current.channel}`,
+          externalReference: current.session_id,
+        });
+      }
     }
     db.prepare(`
       UPDATE hitpay_payments
@@ -299,7 +312,7 @@ async function retirePreviousHitpay(db, previousId) {
   };
 }
 
-async function createHitpaySession(db, registration, due, amountCents, channel, previousId) {
+async function createHitpaySession(db, registration, due, amountCents, channel, previousId, payInFull = false) {
   const retired = await retirePreviousHitpay(db, previousId);
   if (retired) return retired;
   const sessionId = crypto.randomUUID();
@@ -333,8 +346,8 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
     const result = db.prepare(`
       INSERT INTO hitpay_payments (
         registration_id, installment_id, session_id, gateway_ref, amount_cents, currency, channel,
-        status, gateway_status, qr_code, payment_url, expires_at
-      ) VALUES (?, ?, ?, ?, ?, 'PHP', ?, ?, ?, ?, ?, ?)
+        status, gateway_status, qr_code, payment_url, expires_at, pay_in_full
+      ) VALUES (?, ?, ?, ?, ?, 'PHP', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       registration.id,
       due.id,
@@ -347,6 +360,7 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
       qr || null,
       paymentUrl || null,
       expiresAt,
+      payInFull ? 1 : 0,
     );
     return db.prepare("SELECT * FROM hitpay_payments WHERE id = ?").get(result.lastInsertRowid);
   });
@@ -358,31 +372,45 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
   return { registration, hitpay: await presentHitpay(db, row) };
 }
 
-export async function startHitpayPayment(db, registration, channel) {
+export async function startHitpayPayment(db, registration, channel, options = {}) {
+  const payInFull = Boolean(options.payInFull);
   const setting = CHANNEL_CODE[channel];
   if (!setting) return { error: "Choose a payment option.", status: 400, registration };
   if (!isChannelEnabled(db, setting)) return { error: "That payment option is turned off.", status: 400, registration };
   if (registration.currency !== "PHP") return { error: "HitPay collects peso payments.", status: 400, registration };
   const due = dueInstallment(registration);
-  const amountCents = due ? due.amount_cents - due.amount_paid_cents : 0;
-  if (!due || amountCents <= 0) return { registration, hitpay: null };
-  const lock = `hitpay:${due.id}`;
+  if (!due) return { registration, hitpay: null };
+  if (payInFull) {
+    if (!payInFullEligible(registration)) {
+      return { error: "Nothing left to pay in full.", status: 400, registration };
+    }
+  }
+  const amountCents = payInFull ? registration.balance_cents : due.amount_cents - due.amount_paid_cents;
+  if (amountCents <= 0) return { registration, hitpay: null };
+  const lock = payInFull ? `hitpay:reg:${registration.id}:pif` : `hitpay:${due.id}`;
   if (!hold(lock)) return { error: "Payment is already starting.", status: 409, registration };
   try {
-    const open = db.prepare(`
-      SELECT * FROM hitpay_payments
-      WHERE installment_id = ? AND channel = ? AND status = 'pending'
-      ORDER BY id DESC
-      LIMIT 1
-    `).get(due.id, channel);
+    const open = payInFull
+      ? db.prepare(`
+          SELECT * FROM hitpay_payments
+          WHERE registration_id = ? AND pay_in_full = 1 AND channel = ? AND status = 'pending'
+          ORDER BY id DESC
+          LIMIT 1
+        `).get(registration.id, channel)
+      : db.prepare(`
+          SELECT * FROM hitpay_payments
+          WHERE installment_id = ? AND channel = ? AND status = 'pending' AND pay_in_full = 0
+          ORDER BY id DESC
+          LIMIT 1
+        `).get(due.id, channel);
     if (open) {
       const state = windowState(open);
       if (state === "open" || (channel === "qr" && state === "refresh")) return await view(db, registration, open);
     }
-    if (channel === "qr" && refreshesLeft(db, due.id) <= 0) {
+    if (!payInFull && channel === "qr" && refreshesLeft(db, due.id) <= 0) {
       return { error: "This payment already used its QR codes. Nothing was charged.", status: 400, registration };
     }
-    return await createHitpaySession(db, registration, due, amountCents, channel, open?.id);
+    return await createHitpaySession(db, registration, due, amountCents, channel, open?.id, payInFull);
   } finally {
     release(lock);
   }

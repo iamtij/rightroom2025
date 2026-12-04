@@ -565,6 +565,25 @@ function migrate(db) {
   if (paynamicsColumns.size && !paynamicsColumns.has("untrusted_inbound_json")) {
     db.exec("ALTER TABLE paynamics_payments ADD COLUMN untrusted_inbound_json TEXT");
   }
+  const hitpayColumns = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hitpay_payments'").get()
+      ? db.prepare("PRAGMA table_info(hitpay_payments)").all().map((column) => column.name)
+      : [],
+  );
+  if (hitpayColumns.size && !hitpayColumns.has("pay_in_full")) {
+    db.exec("ALTER TABLE hitpay_payments ADD COLUMN pay_in_full INTEGER NOT NULL DEFAULT 0");
+  }
+  if (paynamicsColumns.size && !paynamicsColumns.has("pay_in_full")) {
+    db.exec("ALTER TABLE paynamics_payments ADD COLUMN pay_in_full INTEGER NOT NULL DEFAULT 0");
+  }
+  const upayColumns = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'upay_payments'").get()
+      ? db.prepare("PRAGMA table_info(upay_payments)").all().map((column) => column.name)
+      : [],
+  );
+  if (upayColumns.size && !upayColumns.has("pay_in_full")) {
+    db.exec("ALTER TABLE upay_payments ADD COLUMN pay_in_full INTEGER NOT NULL DEFAULT 0");
+  }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_registrations_resume ON registrations(resume_token) WHERE resume_token IS NOT NULL");
 }
 
