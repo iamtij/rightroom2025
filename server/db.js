@@ -719,6 +719,16 @@ function migrate(db) {
   if (paynamicsColumns.size && !paynamicsColumns.has("untrusted_inbound_json")) {
     db.exec("ALTER TABLE paynamics_payments ADD COLUMN untrusted_inbound_json TEXT");
   }
+  for (const table of ["hitpay_payments", "paynamics_payments", "upay_payments"]) {
+    const gatewayColumns = new Set(
+      db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table)
+        ? db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name)
+        : [],
+    );
+    if (gatewayColumns.size && !gatewayColumns.has("pay_in_full")) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN pay_in_full INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_registrations_resume ON registrations(resume_token) WHERE resume_token IS NOT NULL");
   migrateBuiltinMessages(db);
   migrateMessagingTables(db);

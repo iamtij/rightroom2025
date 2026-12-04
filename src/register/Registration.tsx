@@ -437,6 +437,8 @@ type StoredRegistration = {
   plan: PayPlan;
   currency: Currency;
   totalCents: number;
+  balanceCents?: number;
+  canPayInFull?: boolean;
   payments: StoredPayment[];
   status?: "pending" | "confirmed" | "cancelled";
   planStatus: "active" | "fully_paid" | "cancelled";
@@ -451,6 +453,20 @@ type StoredRegistration = {
   refundAmountCents?: number;
   scheduleNote?: string;
 };
+
+function payInFullBalance(record: StoredRegistration) {
+  if (typeof record.balanceCents === "number") return record.balanceCents;
+  const paidOnSlots = record.payments
+    .filter((item) => item.status === "paid")
+    .reduce((sum, item) => sum + item.amountCents, 0);
+  return Math.max(0, record.totalCents - paidOnSlots);
+}
+
+function showPayInFull(record: StoredRegistration) {
+  if (record.plan !== "installment" || record.planStatus === "fully_paid" || record.currency !== "PHP") return false;
+  if (typeof record.canPayInFull === "boolean") return record.canPayInFull;
+  return record.payments.filter((item) => item.status !== "paid" && item.status !== "covered").length > 1;
+}
 
 function formatHoldDeadline(iso: string) {
   const date = new Date(iso);
@@ -3309,6 +3325,11 @@ function Confirmed({ record, onManage, onPay, hideManage = false }: { record: St
             <span className="text-sm font-bold">{money(next.amountCents, record.currency)} · {formatLongDate(next.dueOn)}</span>
           </div>
         ) : null}
+        {showPayInFull(record) ? (
+          <p className="m-0 text-[13px] font-semibold text-[#141416]">
+            Pay the full remaining balance ({money(payInFullBalance(record), record.currency)}) from My registration.
+          </p>
+        ) : null}
         <p className="m-0 text-[13px] leading-normal text-[#5C5C63]">
           {record.planStatus === "fully_paid"
             ? "Your QR ticket is on its way by email and SMS. Bring it on both days."
@@ -3358,6 +3379,7 @@ function Manage({
       && initialRecord.planStatus !== "fully_paid"
       && initialRecord.payments.some((item) => item.status === "due");
   });
+  const [payingInFull, setPayingInFull] = useState(false);
   const [upaySession, setUpaySession] = useState<UpaySession | null>(null);
   const [hitpaySession, setHitpaySession] = useState<HitpaySession | null>(null);
   const [paynamicsSession, setPaynamicsSession] = useState<PaynamicsSession | null>(null);
@@ -3380,6 +3402,7 @@ function Manage({
       payload.planStatus !== "fully_paid" &&
       payload.payments.some((item) => item.status === "due");
     setPayingInstallment(shouldOpenPay);
+    setPayingInFull(false);
   }
 
   useEffect(() => {
@@ -3647,7 +3670,13 @@ function Manage({
       const response = await fetch(path, {
         method: "POST",
         headers: resumeHeaders({ "Content-Type": "application/json" }, record.resumeToken),
-        body: JSON.stringify(paynamics ? { pchannel: paynamicsChannel } : hitpay ? { channel: hitpay } : { paymentMethod: method }),
+        body: JSON.stringify(
+          paynamics
+            ? { pchannel: paynamicsChannel, payInFull: payingInFull }
+            : hitpay
+              ? { channel: hitpay, payInFull: payingInFull }
+              : { paymentMethod: method, payInFull: payingInFull },
+        ),
       });
       const payload = await response.json();
       if (payload.registration) setRecord(payload.registration);
@@ -3657,12 +3686,14 @@ function Manage({
         setPaynamicsSession(null);
         setUpaySession(payload.upay);
         setPayingInstallment(false);
+        setPayingInFull(false);
       }
       if (payload.hitpay?.sessionId) {
         setUpaySession(null);
         setPaynamicsSession(null);
         setHitpaySession(payload.hitpay);
         setPayingInstallment(false);
+        setPayingInFull(false);
         const url = hitpayHosted(payload.hitpay.channel) ? safeHitpayUrl(payload.hitpay.paymentUrl) : "";
         if (url) window.location.assign(url);
       }
@@ -3671,6 +3702,7 @@ function Manage({
         setHitpaySession(null);
         setPaynamicsSession(payload.paynamics);
         setPayingInstallment(false);
+        setPayingInFull(false);
         const url = safePaynamicsUrl(payload.paynamics.paymentUrl);
         if (url) window.location.assign(url);
       }
@@ -3692,6 +3724,7 @@ function Manage({
           if (session.status === "paid") {
             setPaynamicsSession(null);
             setPayingInstallment(false);
+            setPayingInFull(false);
           }
         }}
         onLater={() => setPaynamicsSession(null)}
@@ -3712,6 +3745,7 @@ function Manage({
           if (session.status === "paid") {
             setHitpaySession(null);
             setPayingInstallment(false);
+            setPayingInFull(false);
           }
         }}
         onLater={() => setHitpaySession(null)}
@@ -3732,6 +3766,7 @@ function Manage({
           if (session.status === "paid") {
             setUpaySession(null);
             setPayingInstallment(false);
+            setPayingInFull(false);
           }
         }}
         onLater={() => setUpaySession(null)}
@@ -3744,13 +3779,16 @@ function Manage({
   const paid = record.payments.filter((item) => item.status === "paid");
   const paidCents = paid.reduce((sum, item) => sum + item.amountCents, 0);
   const due = record.payments.find((item) => item.status === "due");
+  const payInFullAmount = payInFullBalance(record);
+  const payInFullVisible = showPayInFull(record);
+  const chargeBase = payingInFull ? payInFullAmount : due ? due.amountCents - (due.amountPaidCents || 0) : 0;
   const dueBase = due ? due.amountCents - (due.amountPaidCents || 0) : 0;
   const manageBearer: FeeBearer = record.feeBearer === "pass" ? "pass" : "shoulder";
   const manageRate = selectedFeeRate(channel, channels, paynamicsChannel, paynamicsMethods);
-  const manageFee = due && record.currency === "PHP"
-    ? buyerCharge(dueBase, manageBearer, manageRate.percentBps, manageRate.fixedCents)
-    : { listed: 0, total: dueBase, shown: false };
-  const remaining = record.totalCents - paidCents;
+  const manageFee = (payingInFull || due) && record.currency === "PHP"
+    ? buyerCharge(chargeBase, manageBearer, manageRate.percentBps, manageRate.fixedCents)
+    : { listed: 0, total: chargeBase, shown: false };
+  const remaining = typeof record.balanceCents === "number" ? record.balanceCents : record.totalCents - paidCents;
   const first = record.attendee.fullName.trim().split(/\s+/)[0];
   const expiredHold = holdCancelled(record);
   const openingHold = Boolean(record.paymentHoldUntil) && paid.length === 0 && !expiredHold && record.currency === "PHP";
@@ -3797,6 +3835,20 @@ function Manage({
         <Progress payments={record.payments} label={`${paid.length} of ${record.payments.length} payments made${due ? `, payment ${record.payments.indexOf(due) + 1} due` : ""}`} />
         <span className="text-[13px] text-[#5C5C63]">{paid.length} of {record.payments.length} payments made · {money(remaining, record.currency)} remaining</span>
       </div>
+      {payInFullVisible && !payingInstallment ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setError("");
+            setPayingInFull(true);
+            setPayingInstallment(true);
+          }}
+          className="rounded-full border-2 border-[#141416] bg-[#141416] px-4 py-3.5 text-base font-bold text-white disabled:opacity-50"
+        >
+          Pay in full · {money(payInFullAmount, record.currency)}
+        </button>
+      ) : null}
       {due ? (
         <div className="flex flex-col gap-3 rounded-[14px] border-2 border-[#D0202E] bg-white p-4">
           <div className="flex items-center justify-between gap-3">
@@ -3811,7 +3863,12 @@ function Manage({
           {record.currency === "PHP" && record.planStatus !== "fully_paid" && !expiredHold ? (
             payingInstallment ? (
               <>
-                <h2 className="m-0 text-[17px] font-bold">Choose how to pay</h2>
+                <h2 className="m-0 text-[17px] font-bold">{payingInFull ? "Pay remaining balance" : "Choose how to pay"}</h2>
+                {payingInFull ? (
+                  <p className="m-0 text-sm text-[#3A3A40]">
+                    One checkout for {money(payInFullAmount, record.currency)}. Prior payments still count toward your total.
+                  </p>
+                ) : null}
                 <PaymentChoices
                   channels={channels}
                   channel={channel}
@@ -3822,13 +3879,13 @@ function Manage({
                   paynamicsChannel={paynamicsChannel}
                   onPaynamicsChannel={setPaynamicsChannel}
                   paynamicsCheckout={paynamicsCheckout}
-                  feeBaseCents={dueBase}
+                  feeBaseCents={chargeBase}
                   feeBearer={manageBearer}
                 />
                 {manageFee.shown ? (
                   <ChargeLines
-                    label="Due now"
-                    baseCents={dueBase}
+                    label={payingInFull ? "Remaining balance" : "Due now"}
+                    baseCents={chargeBase}
                     listedCents={manageFee.listed}
                     totalCents={manageFee.total}
                     bearer={manageBearer}
@@ -3841,13 +3898,21 @@ function Manage({
                   onClick={startPayment}
                   className="rounded-full bg-[#D0202E] px-4 py-3.5 text-base font-bold text-white disabled:bg-[#E4A0A6]"
                 >
-                  {payActionLabel(channel, manageFee.shown ? moneyExact(manageFee.total) : money(due.amountCents, record.currency), busy, paynamicsMethods.find((item) => item.code === paynamicsChannel)?.label || "")}
+                  {payActionLabel(
+                    channel,
+                    manageFee.shown
+                      ? moneyExact(manageFee.total)
+                      : money(payingInFull ? payInFullAmount : due.amountCents, record.currency),
+                    busy,
+                    paynamicsMethods.find((item) => item.code === paynamicsChannel)?.label || "",
+                  )}
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
                     setPayingInstallment(false);
+                    setPayingInFull(false);
                     setError("");
                   }}
                   className="text-sm font-semibold text-[#5C5C63]"
@@ -3862,6 +3927,7 @@ function Manage({
                 disabled={busy}
                 onClick={() => {
                   setError("");
+                  setPayingInFull(false);
                   setPayingInstallment(true);
                 }}
                 className="rounded-full bg-[#D0202E] px-4 py-3.5 text-base font-bold text-white disabled:bg-[#E4A0A6]"

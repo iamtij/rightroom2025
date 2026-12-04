@@ -8,7 +8,7 @@ import {
   stagingTestRegistrationAllowed,
 } from "./staging-early-payments.js";
 import { beginMfaSetup, clearSessionCookie, cookieValue, createAdmin, listAdmins, readMfaSetup, readSession, revokeSession, seedAdmin, sessionCookie, signSession, verifyPassword, verifyTotp } from "./auth.js";
-import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, recordPayment, resumeTokenMatches, scheduleNoteFromInstallments, updateBadge, updateRegistration } from "./registrations.js";
+import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, payInFullEligible, recordPayment, resumeTokenMatches, scheduleNoteFromInstallments, updateBadge, updateRegistration } from "./registrations.js";
 import { buildRegistrationsCsv, registrationsCsvFilename } from "./registration-csv.js";
 import { assignFirstPaymentHold, expireRegistrationHold, firstPaymentHoldEnabled, HOLD_EXPIRED_MESSAGE } from "./payment-hold.js";
 import { listFirstPaymentBackfillTargets } from "./backfill-payment-confirmations.js";
@@ -211,6 +211,7 @@ function present(registration, options = {}) {
     currency: registration.currency,
     totalCents: registration.amount_due_cents,
     balanceCents: registration.balance_cents,
+    canPayInFull: payInFullEligible(registration),
     goldClub: Boolean(registration.gold_club),
     goldReward: registration.gold_reward_current || "",
     goldRewardAt: registration.gold_reward_at || "",
@@ -827,7 +828,7 @@ export function createApi() {
     let registration;
     try {
       registration = createPublicRegistration(req.body || {});
-      const result = await startHitpayPayment(db(), registration, channel);
+      const result = await startHitpayPayment(db(), registration, channel, { payInFull: Boolean(req.body?.payInFull) });
       finishNewCheckout(res, sendHitpay, registration, result);
     } catch (error) {
       if (registration) discardUnopenedRegistration(db(), registration.id);
@@ -852,7 +853,7 @@ export function createApi() {
       res.status(400).json({ error: registration?.payment_hold_cancelled_at ? HOLD_EXPIRED_MESSAGE : "Registration is not payable" });
       return;
     }
-    const result = await startHitpayPayment(db(), registration, channel);
+    const result = await startHitpayPayment(db(), registration, channel, { payInFull: Boolean(req.body?.payInFull) });
     sendHitpay(res, { ...result, ...ownerAccess(registration, resumeCredential(req)) }, false);
   });
 
@@ -868,7 +869,7 @@ export function createApi() {
       res.status(400).json({ error: registration?.payment_hold_cancelled_at ? HOLD_EXPIRED_MESSAGE : "Registration is not payable" });
       return;
     }
-    const result = await startUpayPayment(db(), registration, req.body?.paymentMethod);
+    const result = await startUpayPayment(db(), registration, req.body?.paymentMethod, { payInFull: Boolean(req.body?.payInFull) });
     sendUpay(res, { ...result, ...ownerAccess(registration, resumeCredential(req)) }, false);
   });
 
@@ -882,7 +883,7 @@ export function createApi() {
     let registration;
     try {
       registration = createPublicRegistration(req.body || {});
-      const result = await startPaynamicsPayment(db(), registration, selection.code);
+      const result = await startPaynamicsPayment(db(), registration, selection.code, { payInFull: Boolean(req.body?.payInFull) });
       finishNewCheckout(res, sendPaynamics, registration, result);
     } catch (error) {
       if (registration) discardUnopenedRegistration(db(), registration.id);
@@ -907,7 +908,7 @@ export function createApi() {
       res.status(400).json({ error: registration?.payment_hold_cancelled_at ? HOLD_EXPIRED_MESSAGE : "Registration is not payable" });
       return;
     }
-    const result = await startPaynamicsPayment(db(), registration, selection.code);
+    const result = await startPaynamicsPayment(db(), registration, selection.code, { payInFull: Boolean(req.body?.payInFull) });
     sendPaynamics(res, { ...result, ...ownerAccess(registration, resumeCredential(req)) }, false);
   });
 
