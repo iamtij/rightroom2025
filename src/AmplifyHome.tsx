@@ -3,7 +3,7 @@ import FaqList from "./FaqList.tsx";
 import StoryReel from "./StoryReel.tsx";
 
 const FIRST_MOVER_OPENS = new Date("2026-11-11T00:00:00+08:00");
-const FIRST_MOVER_ENDS = new Date("2026-12-01T00:00:00+08:00");
+const FIRST_MOVER_ENDS = new Date("2026-12-06T00:00:00+08:00");
 const CHAPTER_FINDER = "https://growwithbniph.com/";
 
 const STORIES = [
@@ -471,7 +471,6 @@ function BeforeAfter() {
   );
 }
 
-const SHOW_MOVING_AMPLIFY = false;
 const AMPLIFY_LINES = ["Your Impact", "Relationships", "Your Business", "Your Influence", "as a Team", "Together"];
 
 function AmplifyCycle() {
@@ -565,16 +564,15 @@ export default function AmplifyHome() {
             IBMC 2027 · International Business Matching Conference · BNI Philippines
           </p>
           <h1 className="m-0 w-full py-6">
-            {/* Temporary lockup until the AMPLIFY logo launches in January. */}
             <img
-              src="/assets/ibmc-2027-logo.png?v=3"
-              alt="IBMC 2027"
-              width={944}
-              height={263}
-              className="mx-auto block h-auto w-full max-w-[780px]"
+              src="/assets/amplify-logo-white.png"
+              alt="AMPLIFY"
+              width={904}
+              height={132}
+              className="mx-auto block h-auto w-full max-w-[900px]"
             />
           </h1>
-          {SHOW_MOVING_AMPLIFY && <AmplifyCycle />}
+          <AmplifyCycle />
           <p className="m-0 text-[clamp(16px,1.6vw,20px)] text-[#C8C8C8]">
             June 16–17, 2027 · Newport Performing Arts Theater, Pasay City
           </p>
@@ -785,7 +783,7 @@ export default function AmplifyHome() {
       <section className="flex flex-col items-center justify-center gap-[26px] bg-[#0E0E10] px-4 py-20 text-center text-[#F6F4F1] sm:px-8 lg:px-24 lg:py-[90px]">
         <Waveform bars={STAKES_BARS} height={64} className="w-full max-w-[720px] justify-center" />
         <h2 className="m-0 max-w-[900px] font-archivo text-[clamp(32px,4vw,54px)] font-extrabold leading-[1.08]">
-          First Mover pricing ends November 30. After that, the price only goes up.
+          First Mover pricing ends December 5. After that, the price only goes up.
         </h2>
         <p className="m-0 max-w-[600px] text-lg leading-relaxed text-[#C9C7C2]">
           The future isn't waiting — and neither is First Mover pricing. Be in the room while this price is still open.
@@ -828,7 +826,7 @@ export default function AmplifyHome() {
           </div>
           <div className="flex flex-wrap justify-between gap-x-4 gap-y-1.5 text-[13px] text-[#5C5C63]">
             <span>Nov 11 · ₱12,000</span>
-            <span>Dec 1 · ₱15,000</span>
+            <span>Dec 6 · ₱15,000</span>
             <span>Feb 1 · ₱18,000</span>
             <span>Jun 16 · Event</span>
           </div>
@@ -839,11 +837,11 @@ export default function AmplifyHome() {
             <div className="flex flex-col gap-1 bg-[#D0202E] px-5 py-4 sm:px-6 sm:py-5 xl:px-7">
               <h3 className="m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] text-white">First Mover</h3>
               <p className="m-0 text-sm font-bold uppercase tracking-[0.06em] text-[#F6F4F1]">
-                {phase === "before" ? "Best price · opens Nov 11" : phase === "live" ? "Best price · ends midnight Nov 30" : "Best price · ended"}
+                {phase === "before" ? "Best price · opens Nov 11" : phase === "live" ? "Best price · ends midnight Dec 5" : "Best price · ended"}
               </p>
             </div>
             <div className="flex flex-col gap-3.5 p-5 sm:p-6 xl:p-7">
-            <p className="m-0 text-sm text-[#5C5C63]">Nov 11–30, 2026</p>
+            <p className="m-0 text-sm text-[#5C5C63]">Nov 11 – Dec 5, 2026</p>
             <FirstMoverTimer now={now} />
             <Price text="₱12,000" className="m-0 block font-archivo text-5xl font-extrabold leading-none font-wide" />
             <p className="m-0 text-sm font-semibold text-[#A8131F]">Save ₱6,000 vs Regular</p>
@@ -862,10 +860,10 @@ export default function AmplifyHome() {
           <article className="flex flex-col overflow-hidden rounded-[18px] border border-[#D9D5CF]">
             <div className="flex flex-col gap-1 bg-[#E4E1DC] px-5 py-4 sm:px-6 sm:py-5 xl:px-7">
               <h3 className="m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] text-[#5C5C63]">Early Bird</h3>
-              <p className="m-0 text-sm font-bold uppercase tracking-[0.06em] text-[#6E6E74]">Most popular · opens Dec 1</p>
+              <p className="m-0 text-sm font-bold uppercase tracking-[0.06em] text-[#6E6E74]">Most popular · opens Dec 6</p>
             </div>
             <div className="flex flex-col gap-3.5 p-5 sm:p-6 xl:p-7">
-            <p className="m-0 text-sm text-[#5C5C63]">Dec 1, 2026 – Jan 31, 2027</p>
+            <p className="m-0 text-sm text-[#5C5C63]">Dec 6, 2026 – Jan 31, 2027</p>
             <Price text="₱15,000" className="m-0 block font-archivo text-5xl font-extrabold leading-none font-wide text-[#5C5C63]" />
             <p className="m-0 text-sm font-semibold text-[#5C5C63]">Save ₱3,000 vs Regular</p>
             <InstallmentPlan

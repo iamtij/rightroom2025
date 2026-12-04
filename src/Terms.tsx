@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 
 const LOCAL_TIERS = [
-  ["First Mover", "Nov 11–30, 2026", "₱12,000", "₱13,000"],
-  ["Early Bird", "Dec 1, 2026 – Jan 31, 2027", "₱15,000", "₱16,000"],
+  ["First Mover", "Nov 11 – Dec 5, 2026", "₱12,000", "₱13,000"],
+  ["Early Bird", "Dec 6, 2026 – Jan 31, 2027", "₱15,000", "₱16,000"],
   ["Regular", "Feb 1 – May 31, 2027", "₱18,000", "Paid once"],
 ];
 

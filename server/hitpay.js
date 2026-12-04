@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import QRCode from "qrcode";
-import { getRegistration } from "./registrations.js";
-import { HOLD_EXPIRED_MESSAGE, expireRegistrationHold, refreshHeldRegistration, sessionStartedBeforeHold, settleOpeningPayment } from "./payment-hold.js";
+import { getRegistration, hitpayRewardPurpose, payInFullEligible, recordPayInFullFromGateway } from "./registrations.js";
+import { HOLD_EXPIRED_MESSAGE, checkoutHoldEndMs, expireRegistrationHold, refreshHeldRegistration, sessionStartedBeforeHold, settleOpeningPayment } from "./payment-hold.js";
 import { isChannelEnabled } from "./payment-channels.js";
 import { paymentCharge, settlementBaseCents } from "./convenience-fee.js";
 
@@ -13,7 +13,23 @@ const locks = new Set();
 const CHANNEL_CODE = {
   qr: "hitpay_qr",
   online: "hitpay_online",
+  card: "hitpay_card",
 };
+
+export function hitpayBuyerChannel(value) {
+  return value === "qr" || value === "online" || value === "card" ? value : "";
+}
+
+export function hitpayPaymentMethods(channel) {
+  if (channel === "qr") return ["qrph_netbank"];
+  if (channel === "card") return ["card_cybersource"];
+  if (channel === "online") return ["upay_online"];
+  return [];
+}
+
+function hostedCheckout(channel) {
+  return channel === "online" || channel === "card";
+}
 
 export function hitpaySignaturesMatch(rawBody, signature, salt) {
   const got = String(signature || "").trim().toLowerCase();
@@ -72,6 +88,25 @@ function ttlMinutes() {
   const value = Number(process.env.HITPAY_CHECKOUT_TTL_MINUTES || 15);
   if (!Number.isFinite(value) || value < 1) return 15;
   return Math.min(Math.round(value), 24 * 60);
+}
+
+const MINUTE_MS = 60 * 1000;
+/** Smallest expires_after this code sends HitPay (ttlMinutes() floor). */
+const MIN_EXPIRY_MINUTES = 1;
+
+/**
+ * HitPay expiry for a new session: min(now + HITPAY_CHECKOUT_TTL_MINUTES, hold end).
+ * Returns { error } when less than MIN_EXPIRY_MINUTES of the hold is left.
+ */
+export function hitpayCheckoutWindow(db, registration, channel, now = Date.now()) {
+  const ttl = ttlMinutes();
+  const localMs = channel === "online" ? ONLINE_MS : ttl * MINUTE_MS;
+  const holdEnd = checkoutHoldEndMs(db, registration, now);
+  if (holdEnd === null) return { expiresAfterMinutes: ttl, expiresAtMs: now + localMs };
+  const leftMinutes = Math.floor((holdEnd - now) / MINUTE_MS);
+  if (leftMinutes < MIN_EXPIRY_MINUTES) return { error: HOLD_EXPIRED_MESSAGE, status: 400 };
+  const minutes = Math.min(ttl, leftMinutes);
+  return { expiresAfterMinutes: minutes, expiresAtMs: now + Math.min(localMs, minutes * MINUTE_MS) };
 }
 
 function publicOrigin() {
@@ -212,16 +247,29 @@ function settleHitpay(db, row) {
     const current = db.prepare("SELECT * FROM hitpay_payments WHERE id = ?").get(row.id);
     if (!current) return null;
     if (current.status === "paid") return getRegistration(db, current.registration_id);
-    const existing = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(current.session_id);
-    if (!existing) {
-      settleOpeningPayment(db, {
-        registrationId: current.registration_id,
-        installmentId: current.installment_id,
-        amountCents: settlementBaseCents(current),
-        method: `hitpay:${current.channel}`,
-        externalReference: current.session_id,
-        sessionCreatedAt: current.created_at,
-      });
+    if (current.pay_in_full) {
+      const prefix = `${current.session_id}:`;
+      const existing = db.prepare("SELECT id FROM payments WHERE external_reference LIKE ? LIMIT 1").get(`${prefix}%`);
+      if (!existing) {
+        recordPayInFullFromGateway(db, {
+          registrationId: current.registration_id,
+          amountCents: settlementBaseCents(current),
+          method: `hitpay:${current.channel}`,
+          externalReference: current.session_id,
+        });
+      }
+    } else {
+      const existing = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(current.session_id);
+      if (!existing) {
+        settleOpeningPayment(db, {
+          registrationId: current.registration_id,
+          installmentId: current.installment_id,
+          amountCents: settlementBaseCents(current),
+          method: `hitpay:${current.channel}`,
+          externalReference: current.session_id,
+          sessionCreatedAt: current.created_at,
+        });
+      }
     }
     db.prepare(`
       UPDATE hitpay_payments
@@ -252,25 +300,26 @@ async function applyHitpayPayload(db, payload) {
   return row;
 }
 
-function requestBody(registration, sessionId, amountCents, channel) {
+function requestBody(registration, sessionId, amountCents, channel, expiresAfterMinutes = ttlMinutes()) {
   const body = {
     amount: Math.round(amountCents) / 100,
     currency: "PHP",
     reference_number: sessionId,
     email: registration.email,
     name: String(registration.full_name || "").slice(0, 255),
-    purpose: `IBMC 2027 ${registration.reference}`.slice(0, 255),
-    expires_after: `${ttlMinutes()} mins`,
+    purpose: hitpayRewardPurpose(registration),
+    expires_after: `${expiresAfterMinutes} mins`,
     allow_repeated_payments: "false",
     send_email: "false",
     send_sms: "false",
   };
+  const methods = hitpayPaymentMethods(channel);
+  if (!methods.length) return body;
+  body.payment_methods = methods;
   if (channel === "qr") {
-    body.payment_methods = ["qrph_netbank"];
     body.generate_qr = true;
     return body;
   }
-  body.payment_methods = ["upay_online"];
   body.redirect_url = redirectUrl(sessionId);
   return body;
 }
@@ -307,7 +356,9 @@ async function retirePreviousHitpay(db, previousId) {
   };
 }
 
-async function createHitpaySession(db, registration, due, amountCents, channel, previousId, feeCents = 0) {
+async function createHitpaySession(db, registration, due, amountCents, channel, previousId, feeCents = 0, payInFull = false) {
+  const window = hitpayCheckoutWindow(db, registration, channel);
+  if (window.error) return { error: window.error, status: window.status, registration };
   const retired = await retirePreviousHitpay(db, previousId);
   if (retired) return retired;
   const sessionId = crypto.randomUUID();
@@ -315,7 +366,7 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
   try {
     created = await hitpayFetch("/v1/payment-requests", {
       method: "POST",
-      body: requestBody(registration, sessionId, amountCents, channel),
+      body: requestBody(registration, sessionId, amountCents, channel, window.expiresAfterMinutes),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "HitPay could not start the payment.";
@@ -327,9 +378,9 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
   const gatewayRef = String(created.body?.id || "");
   if (!gatewayRef) return { error: "HitPay did not return a payment.", status: 502, registration };
   const qr = channel === "qr" ? qrPayload(created.body) : "";
-  const paymentUrl = channel === "online" ? allowedHitpayUrl(created.body?.url) : "";
-  const failed = (channel === "qr" && !qr) || (channel === "online" && !paymentUrl);
-  const expiresAt = new Date(Date.now() + (channel === "online" ? ONLINE_MS : ttlMinutes() * 60 * 1000)).toISOString();
+  const paymentUrl = hostedCheckout(channel) ? allowedHitpayUrl(created.body?.url) : "";
+  const failed = (channel === "qr" && !qr) || (hostedCheckout(channel) && !paymentUrl);
+  const expiresAt = new Date(window.expiresAtMs).toISOString();
   const insert = db.transaction(() => {
     if (previousId) {
       db.prepare(`
@@ -341,8 +392,8 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
     const result = db.prepare(`
       INSERT INTO hitpay_payments (
         registration_id, installment_id, session_id, gateway_ref, amount_cents, fee_cents, currency, channel,
-        status, gateway_status, qr_code, payment_url, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'PHP', ?, ?, ?, ?, ?, ?)
+        status, gateway_status, qr_code, payment_url, expires_at, pay_in_full
+      ) VALUES (?, ?, ?, ?, ?, ?, 'PHP', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       registration.id,
       due.id,
@@ -356,6 +407,7 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
       qr || null,
       paymentUrl || null,
       expiresAt,
+      payInFull ? 1 : 0,
     );
     return db.prepare("SELECT * FROM hitpay_payments WHERE id = ?").get(result.lastInsertRowid);
   });
@@ -367,7 +419,8 @@ async function createHitpaySession(db, registration, due, amountCents, channel, 
   return { registration, hitpay: await presentHitpay(db, row) };
 }
 
-export async function startHitpayPayment(db, registration, channel) {
+export async function startHitpayPayment(db, registration, channel, options = {}) {
+  const payInFull = Boolean(options.payInFull);
   const setting = CHANNEL_CODE[channel];
   if (!setting) return { error: "Choose a payment option.", status: 400, registration };
   if (!isChannelEnabled(db, setting)) return { error: "That payment option is turned off.", status: 400, registration };
@@ -377,18 +430,29 @@ export async function startHitpayPayment(db, registration, channel) {
   if (!registration) return { error: "Registration not found", status: 404 };
   if (held.decision === "closed") return { error: "Registration is not payable", status: 400, registration };
   const due = dueInstallment(registration);
-  const baseCents = due ? due.amount_cents - due.amount_paid_cents : 0;
+  if (!due) return { registration, hitpay: null };
+  if (payInFull && !payInFullEligible(registration)) {
+    return { error: "Nothing left to pay in full.", status: 400, registration };
+  }
+  const baseCents = payInFull ? registration.balance_cents : due.amount_cents - due.amount_paid_cents;
   const quote = paymentCharge(db, registration, baseCents, { channel: setting });
-  if (!due || quote.baseCents <= 0) return { registration, hitpay: null };
-  const lock = `hitpay:${due.id}`;
+  if (quote.baseCents <= 0) return { registration, hitpay: null };
+  const lock = payInFull ? `hitpay:reg:${registration.id}:pif` : `hitpay:${due.id}`;
   if (!hold(lock)) return { error: "Payment is already starting.", status: 409, registration };
   try {
-    const open = db.prepare(`
-      SELECT * FROM hitpay_payments
-      WHERE installment_id = ? AND channel = ? AND status = 'pending'
-      ORDER BY id DESC
-      LIMIT 1
-    `).get(due.id, channel);
+    const open = payInFull
+      ? db.prepare(`
+          SELECT * FROM hitpay_payments
+          WHERE registration_id = ? AND pay_in_full = 1 AND channel = ? AND status = 'pending'
+          ORDER BY id DESC
+          LIMIT 1
+        `).get(registration.id, channel)
+      : db.prepare(`
+          SELECT * FROM hitpay_payments
+          WHERE installment_id = ? AND channel = ? AND status = 'pending' AND pay_in_full = 0
+          ORDER BY id DESC
+          LIMIT 1
+        `).get(due.id, channel);
     if (open) {
       const state = windowState(open);
       const sameCharge = open.amount_cents === quote.totalCents && (open.fee_cents || 0) === quote.feeCents;
@@ -399,10 +463,10 @@ export async function startHitpayPayment(db, registration, channel) {
     if (held.decision === "expired") {
       return { error: HOLD_EXPIRED_MESSAGE, status: 400, registration };
     }
-    if (channel === "qr" && refreshesLeft(db, due.id) <= 0) {
+    if (!payInFull && channel === "qr" && refreshesLeft(db, due.id) <= 0) {
       return { error: "This payment already used its QR codes. Nothing was charged.", status: 400, registration };
     }
-    return await createHitpaySession(db, registration, due, quote.totalCents, channel, open?.id, quote.feeCents);
+    return await createHitpaySession(db, registration, due, quote.totalCents, channel, open?.id, quote.feeCents, payInFull);
   } finally {
     release(lock);
   }
