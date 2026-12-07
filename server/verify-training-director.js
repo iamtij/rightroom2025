@@ -15,11 +15,11 @@ const earlyGold = buildComparison({
   promoCents: 1_500_000,
   promoLabel: "Early Bird",
   training: trainingOffer({ training_role: "regional" }),
-  gold: { code: "GOLD_50", totalCents: 750_000 },
+  gold: { code: "GOLD_50", totalCents: 900_000 },
 });
 assert.equal(earlyGold.applied, "gold");
-assert.equal(earlyGold.totalCents, 750_000);
-assert.equal(earlyGold.rows.find((row) => row.applied).label, "Gold Club · 50% off Early Bird");
+assert.equal(earlyGold.totalCents, 900_000);
+assert.equal(earlyGold.rows.find((row) => row.applied).label, "Gold Club · 50% off ₱18,000");
 
 const firstMover = buildComparison({
   promoCents: 1_200_000,
@@ -90,7 +90,8 @@ const both = addMember("Gio Both", "gio@example.com", "09170001003", "regional",
   reward: "GOLD_50",
 });
 const goldWins = register(both, "early_bird");
-assert.equal(goldWins.amount_due_cents, 750_000);
+assert.equal(goldWins.amount_due_cents, 900_000);
+assert.equal(goldWins.gold_list_cents, 1_800_000);
 assert.equal(goldWins.applied_rate, "gold");
 assert.equal(goldWins.payment_plan, "full");
 
@@ -122,10 +123,11 @@ assert.equal(plainTicket.training_role, null);
 
 db.prepare(`
   INSERT INTO coupons (code, discount_type, discount_value, currency, active)
-  VALUES ('HALF', 'percent', 50, 'PHP', 1)
+  VALUES ('HALF', 'percent', 60, 'PHP', 1)
 `).run();
 const couponSeat = register(regional, "early_bird", "full", "HALF");
-assert.equal(couponSeat.amount_due_cents, 750_000);
+assert.equal(couponSeat.amount_due_cents, 720_000);
+assert.equal(couponSeat.installments[0].list_amount_cents, 1_800_000);
 assert.equal(couponSeat.applied_rate, "coupon");
 assert.equal(couponSeat.coupon_code, "HALF");
 

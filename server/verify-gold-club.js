@@ -38,31 +38,27 @@ const half = member("Cara Half", "half@example.com", "09170000003", 4, 2);
 const free = member("Dee Free", "free@example.com", "09170000004", 6, 6);
 
 const offer = memberGoldOffer(db, half);
-assert.equal(offer.products.first_mover.full.totalCents, 600_000);
-assert.equal(offer.products.first_mover.full.listCents, 1_200_000);
-assert.equal(offer.products.first_mover.installment.totalCents, 650_000);
-assert.deepEqual(
-  offer.products.first_mover.installment.rows.map((row) => row.amountCents),
-  [100_000, 200_000, 200_000, 150_000, 0, 0, 0],
-);
-assert.match(offer.products.first_mover.installment.scheduleNote, /last payment is Feb 15, 2027/);
-assert.match(offer.products.first_mover.installment.scheduleNote, /Nothing due Mar, Apr and May/);
-assert.equal(offer.products.early_bird.full.totalCents, 750_000);
-assert.equal(offer.products.early_bird.installment.totalCents, 800_000);
+assert.equal(offer.products.first_mover.applied, true);
+assert.equal(offer.products.first_mover.full.totalCents, 900_000);
+assert.equal(offer.products.first_mover.full.listCents, 1_800_000);
+assert.equal(offer.products.first_mover.installment, null);
+assert.equal(offer.products.early_bird.full.totalCents, 900_000);
+assert.equal(offer.products.early_bird.full.listCents, 1_800_000);
+assert.equal(offer.products.early_bird.installment, null);
 
 const cutOffer = memberGoldOffer(db, cut);
-assert.equal(cutOffer.products.first_mover.full.totalCents, 900_000);
-assert.equal(cutOffer.products.first_mover.installment.totalCents, 1_000_000);
-assert.deepEqual(
-  cutOffer.products.first_mover.installment.rows.map((row) => row.amountCents),
-  [100_000, 200_000, 200_000, 200_000, 200_000, 100_000, 0],
-);
-assert.equal(cutOffer.products.early_bird.full.totalCents, 1_200_000);
-assert.equal(cutOffer.products.early_bird.installment.totalCents, 1_300_000);
+assert.equal(cutOffer.products.first_mover.applied, false);
+assert.equal(cutOffer.products.first_mover.full.totalCents, 1_200_000);
+assert.equal(cutOffer.products.first_mover.installment.totalCents, 1_300_000);
+assert.equal(cutOffer.products.early_bird.applied, true);
+assert.equal(cutOffer.products.early_bird.full.totalCents, 1_500_000);
+assert.equal(cutOffer.products.early_bird.full.listCents, 1_800_000);
+assert.equal(cutOffer.products.early_bird.installment, null);
 
 const freeOffer = memberGoldOffer(db, free);
 assert.equal(freeOffer.products.first_mover.full.totalCents, 0);
-assert.equal(freeOffer.products.first_mover.installment.totalCents, 0);
+assert.equal(freeOffer.products.first_mover.full.listCents, 1_800_000);
+assert.equal(freeOffer.products.first_mover.installment, null);
 assert.equal(freeOffer.moreForFree, 0);
 assert.equal(memberGoldOffer(db, none).code, "GOLD_NONE");
 
@@ -85,18 +81,18 @@ function register(person, plan, product = "first_mover", email = "") {
 }
 
 const cases = [
-  [cut, "full", "first_mover", 900_000, 1_200_000],
-  [cut, "installment", "first_mover", 1_000_000, 1_300_000],
-  [half, "full", "first_mover", 600_000, 1_200_000],
-  [half, "installment", "first_mover", 650_000, 1_300_000],
-  [free, "full", "first_mover", 0, 1_200_000],
-  [free, "installment", "first_mover", 0, 1_300_000],
+  [cut, "full", "first_mover", 1_200_000, 0],
+  [cut, "installment", "first_mover", 1_300_000, 0],
+  [half, "full", "first_mover", 900_000, 1_800_000],
+  [half, "installment", "first_mover", 900_000, 1_800_000],
+  [free, "full", "first_mover", 0, 1_800_000],
+  [free, "installment", "first_mover", 0, 1_800_000],
   [none, "full", "first_mover", 1_200_000, 0],
   [none, "installment", "first_mover", 1_300_000, 0],
-  [half, "full", "early_bird", 750_000, 1_500_000],
-  [half, "installment", "early_bird", 800_000, 1_600_000],
-  [cut, "full", "early_bird", 1_200_000, 1_500_000],
-  [cut, "installment", "early_bird", 1_300_000, 1_600_000],
+  [half, "full", "early_bird", 900_000, 1_800_000],
+  [half, "installment", "early_bird", 900_000, 1_800_000],
+  [cut, "full", "early_bird", 1_500_000, 1_800_000],
+  [cut, "installment", "early_bird", 1_500_000, 1_800_000],
 ];
 
 for (const [person, plan, product, total, list] of cases) {
@@ -118,13 +114,11 @@ assert.equal(hitpayRewardPurpose(freeSeat), "IBMC27-FM-GOLD_FREE");
 
 const halfSeat = register(half, "installment");
 assert.equal(hitpayRewardPurpose(halfSeat), "IBMC27-FM-GOLD_50");
-const covered = halfSeat.installments.filter((item) => item.status === "waived");
-assert.equal(covered.length, 3);
-const dueReminder = db.prepare(`
-  SELECT i.id FROM registration_installments i
-  WHERE i.registration_id = ? AND i.status = 'due' AND i.amount_paid_cents < i.amount_cents
-`).all(halfSeat.id);
-assert.equal(dueReminder.some((row) => covered.some((item) => item.id === row.id)), false);
+assert.equal(halfSeat.payment_plan, "full");
+assert.equal(halfSeat.amount_due_cents, 900_000);
+assert.equal(halfSeat.installments.length, 1);
+assert.equal(halfSeat.installments[0].status, "due");
+assert.equal(halfSeat.installments[0].list_amount_cents, 1_800_000);
 
 const paidFull = register(cut, "full", "first_mover", cut.email);
 recordPayment(db, { registrationId: paidFull.id, amountCents: 900_000, method: "test" });

@@ -49,13 +49,21 @@ export function trainingOffer(member) {
 }
 
 export function trainingApplies(product, member) {
-  return Boolean(trainingOffer(member) && product?.currency === "PHP" && LOCAL_CODES.has(product.code));
+  return Boolean(trainingOffer(member) && usesRegularDiscount(product));
 }
 
-export function goldRateLabel(code, promoLabel) {
+export function usesRegularDiscount(product) {
+  return product?.currency === "PHP" && LOCAL_CODES.has(product.code);
+}
+
+export function discountBaseCents(product) {
+  return usesRegularDiscount(product) ? REGULAR_CENTS : Number(product?.full_price_cents) || 0;
+}
+
+export function goldRateLabel(code) {
   if (code === "GOLD_FREE") return "Gold Club · free ticket";
-  if (code === "GOLD_50") return `Gold Club · 50% off ${promoLabel}`;
-  if (code === "GOLD_3000") return `Gold Club · ₱3,000 off ${promoLabel}`;
+  if (code === "GOLD_50") return "Gold Club · 50% off ₱18,000";
+  if (code === "GOLD_3000") return "Gold Club · ₱3,000 off ₱18,000";
   return "Gold Club";
 }
 
@@ -69,7 +77,7 @@ export function buildComparison({ promoCents, promoLabel, training, gold }) {
   if (gold && gold.code && gold.code !== "GOLD_NONE") {
     rows.push({
       source: "gold",
-      label: goldRateLabel(gold.code, promoLabel),
+      label: goldRateLabel(gold.code),
       cents: gold.totalCents,
       applied: applied === "gold",
     });

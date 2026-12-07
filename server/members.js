@@ -1,9 +1,9 @@
 import { createHmac, timingSafeEqual } from "crypto";
-import { memberGoldOffer, pricePlan, resolveGoldReward, syncMemberRewards } from "./gold-club.js";
-import { buildComparison, normalizeTrainingRole, trainingApplies, trainingOffer } from "./training-director.js";
+import { goldOnRegular, memberGoldOffer, pricePlan, resolveGoldReward, syncMemberRewards } from "./gold-club.js";
+import { buildComparison, discountBaseCents, goldRateLabel, normalizeTrainingRole, trainingApplies, trainingOffer, usesRegularDiscount } from "./training-director.js";
 import { priceCoupon } from "./coupons.js";
 import { cancelRegistration, createRegistration, findRegistrationByContact, recordPayment, registrationHasRecordedPayment } from "./registrations.js";
-import { manilaParts } from "./time.js";
+import { formatLongDate, manilaParts } from "./time.js";
 
 const STATUSES = new Set(["updated", "delayed", "cancelled"]);
 const GOLD_REWARDS = new Set(["GOLD_FREE", "GOLD_50", "GOLD_3000"]);
@@ -369,7 +369,7 @@ function memberTrainingOffer(db, member) {
     if (!product) continue;
     const gold = goldReward === "GOLD_NONE"
       ? null
-      : pricePlan([{ kind: "full", amount_cents: product.full_price_cents }], goldReward, product.currency);
+      : pricePlan([{ kind: "full", amount_cents: discountBaseCents(product) }], goldReward, product.currency);
     const comparison = buildComparison({
       promoCents: product.full_price_cents,
       promoLabel: product.name,
@@ -399,16 +399,26 @@ function trainingFullQuote(db, member, product, today) {
     goldReward,
     appliedRate: comparison.applied,
     appliedLabel: comparison.appliedLabel,
-    listCents: comparison.applied === "training" ? offer.regularCents : product.full_price_cents,
+    listCents: comparison.applied === "training" || comparison.applied === "gold" ? offer.regularCents : product.full_price_cents,
     totalCents: comparison.totalCents,
     dueTodayCents: comparison.totalCents,
     discountCents: comparison.applied === "gold"
-      ? Math.max(0, product.full_price_cents - comparison.totalCents)
+      ? Math.max(0, offer.regularCents - comparison.totalCents)
       : 0,
   };
 }
 
-function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaParts().date) {
+function scheduleRows(amounts) {
+  return amounts.map((item) => {
+    const kind = item.kind;
+    const dueOn = item.due_on || item.dueOn || null;
+    const amountCents = Number(item.amount_cents ?? item.amountCents) || 0;
+    const label = kind === "on_registration" || kind === "full" ? "Today" : dueOn ? formatLongDate(dueOn) : "";
+    return { label, dueOn, amountCents };
+  });
+}
+
+function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaParts().date, installmentSchedule = null) {
   const product = db.prepare("SELECT * FROM ticket_products WHERE code = ? AND active = 1").get(productCode);
   if (!product) return { error: "Unknown ticket", status: 400 };
   if (product.audience !== "local") return { error: "Pick a local ticket for member registration.", status: 400 };
@@ -428,10 +438,30 @@ function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaPar
     paymentPlan,
     registeredOn: today,
     today,
+    ...(installmentSchedule ? { installmentSchedule } : {}),
   });
   if (priced.error) return priced;
   const goldReward = resolveGoldReward(member);
-  const gold = goldReward === "GOLD_NONE"
+  if (usesRegularDiscount(product)) {
+    const goldQuote = goldOnRegular(product, goldReward);
+    if (goldQuote && goldQuote.totalCents <= priced.totalCents) {
+      return {
+        productCode: product.code,
+        productName: product.name,
+        currency: product.currency,
+        paymentPlan: "full",
+        allowsInstallment: false,
+        goldReward,
+        appliedRate: "gold",
+        appliedLabel: goldRateLabel(goldReward),
+        listCents: goldQuote.listCents,
+        totalCents: goldQuote.totalCents,
+        dueTodayCents: goldQuote.totalCents,
+        discountCents: goldQuote.discountCents,
+      };
+    }
+  }
+  const gold = goldReward === "GOLD_NONE" || usesRegularDiscount(product)
     ? null
     : pricePlan(priced.amounts, goldReward, product.currency);
   const totalCents = gold ? gold.totalCents : priced.totalCents;
@@ -452,6 +482,7 @@ function quoteMemberPlan(db, member, productCode, paymentPlan, today = manilaPar
     totalCents,
     dueTodayCents,
     discountCents: gold ? gold.discountCents : priced.discountCents || 0,
+    ...(paymentPlan === "installment" ? { rows: scheduleRows(gold ? gold.rows : priced.amounts) } : {}),
   };
 }
 
@@ -463,19 +494,24 @@ export function memberRegisterOptions(db, memberId) {
   const defaultProductCode = defaultLocalProductCode(db, today);
   const products = localTicketProducts(db).map((product) => {
     const full = quoteMemberPlan(db, row, product.code, "full", today);
-    const installment = product.allows_installment && (!full || full.appliedRate == null || full.appliedRate === "promo")
+    const offerInstallment = Boolean(product.allows_installment) && (!full || full.appliedRate == null || full.appliedRate === "promo");
+    const installment = offerInstallment
       ? quoteMemberPlan(db, row, product.code, "installment", today)
+      : null;
+    const installmentJan15 = offerInstallment && product.code === "first_mover"
+      ? quoteMemberPlan(db, row, product.code, "installment", today, "jan15")
       : null;
     return {
       code: product.code,
       name: product.name,
       currency: product.currency,
-      allowsInstallment: Boolean(product.allows_installment) && Boolean(installment && !installment.error),
+      allowsInstallment: Boolean(installment && !installment.error),
       inSalesWindow: today >= product.sales_start && today <= product.sales_end,
       salesStart: product.sales_start,
       salesEnd: product.sales_end,
       full: full.error ? null : full,
       installment: installment && !installment.error ? installment : null,
+      installmentJan15: installmentJan15 && !installmentJan15.error && installmentJan15.paymentPlan === "installment" ? installmentJan15 : null,
     };
   });
   return {
@@ -508,9 +544,13 @@ export function registerMemberByAdmin(db, memberId, input, adminUserId) {
   }
 
   const today = manilaParts().date;
+  const januaryStart = input.installmentSchedule === "jan15";
   const paymentPlan = input.paymentPlan === "installment" ? "installment" : "full";
   const productCode = String(input.productCode || "").trim() || defaultLocalProductCode(db, today);
-  const quote = quoteMemberPlan(db, row, productCode, paymentPlan, today);
+  if (januaryStart && (productCode !== "first_mover" || paymentPlan !== "installment")) {
+    return { error: "January start is only for First Mover installment", status: 400 };
+  }
+  const quote = quoteMemberPlan(db, row, productCode, paymentPlan, today, januaryStart ? "jan15" : null);
   if (quote.error) return { error: quote.error, status: quote.status || 400 };
 
   const bankReference = String(input.bankReference || "").trim();
@@ -534,6 +574,7 @@ export function registerMemberByAdmin(db, memberId, input, adminUserId) {
     registration = createRegistration(db, {
       productCode,
       paymentPlan,
+      installmentSchedule: januaryStart ? "jan15" : undefined,
       fullName: row.full_name,
       email: row.email,
       mobile: row.mobile,

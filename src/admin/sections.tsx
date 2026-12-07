@@ -72,6 +72,7 @@ type MemberRegisterQuote = {
   discountCents: number;
   appliedRate?: string;
   appliedLabel?: string;
+  rows?: { label: string; dueOn: string | null; amountCents: number }[];
 };
 type MemberRegisterProduct = {
   code: string;
@@ -83,6 +84,7 @@ type MemberRegisterProduct = {
   salesEnd: string;
   full: MemberRegisterQuote | null;
   installment: MemberRegisterQuote | null;
+  installmentJan15: MemberRegisterQuote | null;
 };
 type MemberRegisterOptions = {
   member: Member;
@@ -2215,6 +2217,24 @@ type Chapter = { id: number; name: string };
 
 type RegisterMemberTarget = { id: number; fullName: string };
 
+function quoteForPlan(product: MemberRegisterProduct, paymentPlan: string) {
+  if (paymentPlan === "jan15") return product.installmentJan15;
+  if (paymentPlan === "installment") return product.installment;
+  return product.full;
+}
+
+function availablePlan(product: MemberRegisterProduct | undefined, paymentPlan: string) {
+  if (paymentPlan === "jan15" && product?.installmentJan15) return "jan15";
+  if ((paymentPlan === "installment" || paymentPlan === "jan15") && product?.allowsInstallment) return "installment";
+  return "full";
+}
+
+function registerPlanLabel(paymentPlan: string) {
+  if (paymentPlan === "jan15") return "Installment from Jan 15";
+  if (paymentPlan === "installment") return "Installment";
+  return "Full";
+}
+
 const emptyRegisterDraft = {
   productCode: "first_mover",
   paymentPlan: "full",
@@ -2292,14 +2312,12 @@ function MemberBankRegisterDialog({
   if (!target) return null;
 
   const product = options?.products.find((item) => item.code === draft.productCode) || null;
-  const quote = product
-    ? (draft.paymentPlan === "installment" ? product.installment : product.full)
-    : null;
+  const quote = product ? quoteForPlan(product, draft.paymentPlan) : null;
 
   function updatePlan(productCode: string, paymentPlan: string) {
     const nextProduct = options?.products.find((item) => item.code === productCode);
-    const plan = paymentPlan === "installment" && nextProduct?.allowsInstallment ? "installment" : "full";
-    const nextQuote = plan === "installment" ? nextProduct?.installment : nextProduct?.full;
+    const plan = availablePlan(nextProduct, paymentPlan);
+    const nextQuote = nextProduct ? quoteForPlan(nextProduct, plan) : null;
     setDraft((current) => ({
       ...current,
       productCode,
@@ -2322,7 +2340,8 @@ function MemberBankRegisterDialog({
         method: "POST",
         body: JSON.stringify({
           productCode: draft.productCode,
-          paymentPlan: draft.paymentPlan,
+          paymentPlan: draft.paymentPlan === "jan15" ? "installment" : draft.paymentPlan,
+          installmentSchedule: draft.paymentPlan === "jan15" ? "jan15" : undefined,
           bankReference: draft.bankReference.trim(),
           paidOn: draft.paidOn,
           amountReceivedCents,
@@ -2369,6 +2388,7 @@ function MemberBankRegisterDialog({
             <select className={field} value={draft.paymentPlan} onChange={(event) => updatePlan(draft.productCode, event.target.value)}>
               <option value="full">Full payment</option>
               {product?.allowsInstallment ? <option value="installment">Installment</option> : null}
+              {product?.installmentJan15 ? <option value="jan15">Installment from Jan 15</option> : null}
             </select>
           </Field>
           <Field label="Bank reference">
@@ -2404,12 +2424,22 @@ function MemberBankRegisterDialog({
         <div className="mt-3 rounded-[12px] border border-[#E4E1DC] bg-white px-3 py-3 text-sm text-[#3A3A40]">
           {quote ? (
             <>
-              <p className="m-0 font-semibold">{quote.productName} · {draft.paymentPlan === "installment" ? "Installment" : "Full"}</p>
+              <p className="m-0 font-semibold">{quote.productName} · {registerPlanLabel(draft.paymentPlan)}</p>
               <p className="m-0 mt-1">
                 Due today {money(quote.dueTodayCents, quote.currency)}
                 {quote.discountCents > 0 ? ` · Gold saves ${money(quote.discountCents, quote.currency)}` : ""}
                 {" · "}Ticket total {money(quote.totalCents, quote.currency)}
               </p>
+              {quote.rows?.length ? (
+                <ul className="m-0 mt-2 flex list-none flex-col gap-1 p-0 text-[13px] text-[#5C5C63]">
+                  {quote.rows.map((row) => (
+                    <li key={`${row.label}-${row.amountCents}`}>{row.label} · {money(row.amountCents, quote.currency)}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {draft.paymentPlan === "jan15" ? (
+                <p className="m-0 mt-2 text-[13px] text-[#5C5C63]">This records the ₱1,000 already paid to the bank. The dates above are what is still due.</p>
+              ) : null}
               {quote.appliedLabel ? <p className="m-0 mt-1 text-[#5C5C63]">Lowest rate: {quote.appliedLabel}</p> : null}
               {quote.goldReward && quote.goldReward !== "GOLD_NONE" ? (
                 <p className="m-0 mt-1 text-[#5C5C63]">Gold reward: {quote.goldReward.replace("GOLD_", "")}</p>

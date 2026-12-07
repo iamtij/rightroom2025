@@ -62,6 +62,21 @@ assert.equal(created.registration.payment_plan, "installment");
 assert.equal(created.registration.attendee_type, "member");
 assert.equal(created.registration.balance_cents, 1_200_000);
 assert.equal(created.registration.installments.filter((item) => item.status === "paid").length, 1);
+assert.equal(created.registration.installments[1].due_on, "2026-12-15");
+assert.equal(created.registration.installments[1].amount_cents, 200_000);
+
+const mover = options.products.find((product) => product.code === "first_mover");
+assert.equal(mover.installmentJan15.dueTodayCents, 100_000);
+assert.equal(mover.installmentJan15.totalCents, 1_300_000);
+assert.deepEqual(mover.installmentJan15.rows.map((row) => [row.dueOn, row.amountCents]), [
+  [null, 100_000],
+  ["2027-01-15", 200_000],
+  ["2027-02-15", 200_000],
+  ["2027-03-15", 200_000],
+  ["2027-04-15", 200_000],
+  ["2027-05-15", 400_000],
+]);
+assert.equal(options.products.find((product) => product.code === "early_bird").installmentJan15, null);
 
 const payment = db.prepare(`
   SELECT method, external_reference, notes, amount_cents, admin_user_id
@@ -139,5 +154,60 @@ assert.equal(
   db.prepare("SELECT COUNT(*) AS n FROM payments WHERE registration_id = ?").get(free.registration.id).n,
   0,
 );
+
+saveMember(db, {
+  fullName: "January Start Member",
+  email: "jan15.member@example.com",
+  mobile: "09171110004",
+  chapter: "BNI Eagles",
+  category: "Care",
+  businessName: "Care Co",
+  regStatus: "updated",
+  country: "Philippines",
+  goldClub: false,
+});
+const janMember = db.prepare("SELECT id FROM members WHERE email = ?").get("jan15.member@example.com");
+const january = registerMemberByAdmin(db, janMember.id, {
+  productCode: "first_mover",
+  paymentPlan: "installment",
+  installmentSchedule: "jan15",
+  bankReference: "BDO-JAN15",
+  paidOn: "2026-12-07",
+  amountReceivedCents: 100_000,
+  sendEmail: false,
+}, 1);
+assert.equal(january.error, undefined);
+assert.equal(january.registration.payment_plan, "installment");
+assert.equal(january.registration.balance_cents, 1_200_000);
+assert.deepEqual(january.registration.installments.map((item) => [item.due_on, item.amount_cents, item.status]), [
+  [january.registration.registered_on, 100_000, "paid"],
+  ["2027-01-15", 200_000, "due"],
+  ["2027-02-15", 200_000, "due"],
+  ["2027-03-15", 200_000, "due"],
+  ["2027-04-15", 200_000, "due"],
+  ["2027-05-15", 400_000, "due"],
+]);
+
+saveMember(db, {
+  fullName: "Early Bird Member",
+  email: "early.jan@example.com",
+  mobile: "09171110005",
+  chapter: "BNI Eagles",
+  category: "Care",
+  businessName: "Care Co",
+  regStatus: "updated",
+  country: "Philippines",
+  goldClub: false,
+});
+const earlyMember = db.prepare("SELECT id FROM members WHERE email = ?").get("early.jan@example.com");
+const earlyRejected = registerMemberByAdmin(db, earlyMember.id, {
+  productCode: "early_bird",
+  paymentPlan: "installment",
+  installmentSchedule: "jan15",
+  bankReference: "BDO-NO",
+  sendEmail: false,
+}, 1);
+assert.equal(earlyRejected.status, 400);
+assert.match(earlyRejected.error, /January start/);
 
 console.log("verify-member-register: ok");

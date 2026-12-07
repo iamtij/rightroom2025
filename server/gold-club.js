@@ -1,5 +1,5 @@
 import { formatLongDate, manilaParts } from "./time.js";
-import { keepTrainingRate } from "./training-director.js";
+import { discountBaseCents, keepTrainingRate } from "./training-director.js";
 
 export const GOLD_FINAL_ON = "2027-01-01";
 const RANK = { GOLD_NONE: 0, GOLD_3000: 1, GOLD_50: 2, GOLD_FREE: 3 };
@@ -104,19 +104,35 @@ export function rewardCopy(reward, member) {
   };
 }
 
+export function goldOnRegular(product, reward) {
+  if (!product || !reward || reward === "GOLD_NONE") return null;
+  return pricePlan(
+    [{ kind: "full", amount_cents: discountBaseCents(product) }],
+    reward,
+    product.currency,
+  );
+}
+
 export function memberGoldOffer(db, member) {
   const club = Boolean(Number(member?.gold_club));
   const reward = resolveGoldReward(member);
   const copy = rewardCopy(reward, member);
   if (!club) return { club: false, code: "GOLD_NONE", label: "", shortLabel: "", reason: "", moreForFree: 0, tiers: [], products: {} };
   const products = {};
-  for (const code of ["first_mover", "early_bird"]) {
+  for (const code of ["first_mover", "early_bird", "regular"]) {
     const product = db.prepare("SELECT * FROM ticket_products WHERE code = ?").get(code);
     if (!product) continue;
     const plan = db.prepare("SELECT * FROM installment_plan_items WHERE product_id = ? ORDER BY sequence").all(product.id);
+    const planSum = plan.reduce((sum, item) => sum + item.amount_cents, 0);
+    const gold = goldOnRegular(product, reward);
+    const publicFull = pricePlan([{ kind: "full", amount_cents: product.full_price_cents }], "GOLD_NONE", product.currency);
+    const publicInstallment = plan.length ? pricePlan(plan, "GOLD_NONE", product.currency) : null;
+    const goldBeatsFull = Boolean(gold && gold.totalCents <= product.full_price_cents);
+    const goldBeatsInstallment = Boolean(gold && plan.length && gold.totalCents < planSum);
     products[code] = {
-      full: pricePlan([{ kind: "full", amount_cents: product.full_price_cents }], reward, product.currency),
-      installment: plan.length ? pricePlan(plan, reward, product.currency) : null,
+      applied: goldBeatsFull,
+      full: goldBeatsFull ? gold : publicFull,
+      installment: goldBeatsFull || goldBeatsInstallment ? null : publicInstallment,
     };
   }
   return { club: true, ...copy, products };
@@ -164,6 +180,7 @@ export function syncMemberRewards(db, member, today = manilaParts().date) {
   return { updated };
 }
 
+// Seats already registered keep the list they locked. New discounts use the regular rate.
 function applyUpgrade(db, registrationId, nextReward) {
   const registration = db.prepare(`
     SELECT r.*, p.currency, p.code AS product_code

@@ -1,11 +1,17 @@
 import crypto from "crypto";
 import { claimCoupon, priceCoupon } from "./coupons.js";
 import { registrationBalance, testTicketEnabled } from "./db.js";
-import { hitpayRewardPurpose, pricePlan, resolveGoldReward, scheduleNoteFromInstallments } from "./gold-club.js";
+import { goldOnRegular, hitpayRewardPurpose, pricePlan, resolveGoldReward, scheduleNoteFromInstallments } from "./gold-club.js";
 import { syncRosterTickets } from "./members.js";
 import { stagingTestRegistrationAllowed } from "./staging-early-payments.js";
 import { addDays, manilaParts } from "./time.js";
-import { REGULAR_CENTS, buildComparison, trainingApplies, trainingOffer } from "./training-director.js";
+import { REGULAR_CENTS, buildComparison, discountBaseCents, trainingApplies, trainingOffer, usesRegularDiscount } from "./training-director.js";
+
+function januaryStartError() {
+  const error = new Error("January start is only for First Mover installment");
+  error.status = 400;
+  return error;
+}
 
 export { hitpayRewardPurpose, scheduleNoteFromInstallments };
 
@@ -208,7 +214,7 @@ function trainingDecision(db, input, product, member) {
   if (!trainingApplies(product, member)) return null;
   const training = trainingOffer(member);
   const goldReward = resolveGoldReward(member);
-  const fullSchedule = [{ kind: "full", due_on: input.registeredOn || null, amount_cents: product.full_price_cents }];
+  const fullSchedule = [{ kind: "full", due_on: input.registeredOn || null, amount_cents: discountBaseCents(product) }];
   const gold = goldReward === "GOLD_NONE" ? null : pricePlan(fullSchedule, goldReward, product.currency);
   const comparison = buildComparison({
     promoCents: product.full_price_cents,
@@ -294,6 +300,10 @@ export function createRegistration(db, input) {
     }
     const product = db.prepare("SELECT * FROM ticket_products WHERE code = ? AND active = 1").get(input.productCode);
     if (!product) throw new Error("Unknown ticket");
+    const januaryStart = input.installmentSchedule === "jan15";
+    if (januaryStart && (input.productCode !== "first_mover" || input.paymentPlan !== "installment")) {
+      throw januaryStartError();
+    }
     if (input.paymentPlan === "installment" && !product.allows_installment) {
       throw new Error("This ticket is paid in full");
     }
@@ -307,8 +317,10 @@ export function createRegistration(db, input) {
     const decision = member ? trainingDecision(db, input, product, member) : null;
     if (decision?.error) throw new Error(decision.error);
     const replaced = decision && decision.mode !== "promo" ? decision : null;
-    const paymentPlan = replaced ? "full" : input.paymentPlan;
+    let paymentPlan = replaced ? "full" : input.paymentPlan;
+    if (januaryStart && replaced) throw januaryStartError();
     const goldReward = replaced ? decision.goldReward : member ? resolveGoldReward(member) : "GOLD_NONE";
+    const scheduleInput = januaryStart && paymentPlan === "installment" ? { installmentSchedule: "jan15" } : {};
     let priced = replaced?.mode === "coupon" ? null : replaced ? { code: "", amounts: decision.amounts } : null;
     if (replaced?.mode === "coupon") {
       priced = claimCoupon(db, {
@@ -327,6 +339,7 @@ export function createRegistration(db, input) {
           productCode: input.productCode,
           paymentPlan,
           registeredOn: input.registeredOn,
+          ...scheduleInput,
         })
         : input.couponCode
           ? claimCoupon(db, {
@@ -336,31 +349,47 @@ export function createRegistration(db, input) {
             email: input.email,
             today: input.registeredOn,
             registeredOn: input.registeredOn,
+            ...scheduleInput,
           })
           : priceCoupon(db, {
             productCode: input.productCode,
             paymentPlan,
             registeredOn: input.registeredOn,
+            ...scheduleInput,
           });
     }
     if (priced.error) throw new Error(priced.error);
+    const regularGold = !replaced && usesRegularDiscount(product) ? goldOnRegular(product, goldReward) : null;
+    const goldBeatsPlan = Boolean(regularGold && regularGold.totalCents <= priced.totalCents);
+    if (goldBeatsPlan) paymentPlan = "full";
+    if (januaryStart && paymentPlan !== "installment") throw januaryStartError();
     const gold = replaced
       ? (decision.mode === "gold" ? decision.gold : null)
-      : goldReward === "GOLD_NONE"
-        ? null
-        : pricePlan(priced.amounts, goldReward, product.currency);
+      : goldBeatsPlan
+        ? regularGold
+        : goldReward === "GOLD_NONE" || usesRegularDiscount(product)
+          ? null
+          : pricePlan(priced.amounts, goldReward, product.currency);
     const amounts = replaced
       ? (decision.mode === "coupon"
         ? priced.amounts
         : decision.amounts)
-      : gold
-        ? gold.rows.map((row, index) => ({
-          ...priced.amounts[index],
-          amount_cents: row.amountCents,
-          list_amount_cents: row.listAmountCents,
-          covered: row.covered,
-        }))
-        : priced.amounts;
+      : gold && usesRegularDiscount(product)
+        ? [{
+          kind: "full",
+          due_on: input.registeredOn || null,
+          amount_cents: gold.totalCents,
+          list_amount_cents: gold.listCents,
+          covered: gold.totalCents === 0,
+        }]
+        : gold
+          ? gold.rows.map((row, index) => ({
+            ...priced.amounts[index],
+            amount_cents: row.amountCents,
+            list_amount_cents: row.listAmountCents,
+            covered: row.covered,
+          }))
+          : priced.amounts;
     const totalCents = replaced
       ? (decision.mode === "coupon" ? priced.totalCents : decision.totalCents)
       : gold ? gold.totalCents : priced.totalCents;

@@ -114,7 +114,7 @@ assert.equal(getRegistration(db, deposited.id).installments[1].status, "due");
 
 db.prepare(`
   INSERT INTO coupons (code, discount_type, discount_value, active, usage_limit)
-  VALUES ('HOLD10', 'percent', 10, 1, 1)
+  VALUES ('HOLD10', 'percent', 50, 1, 1)
 `).run();
 const couponed = signup("coupon@example.com", { couponCode: "HOLD10" });
 assert.equal(db.prepare("SELECT usage_count FROM coupons WHERE code = 'HOLD10'").get().usage_count, 1);
@@ -249,7 +249,7 @@ assert.equal(checkoutHoldDecision(db, getRegistration(db, twoHour.id), T0 + 2 * 
 // frees email/mobile, and releases the coupon.
 db.prepare(`
   INSERT INTO coupons (code, discount_type, discount_value, active, usage_limit)
-  VALUES ('HOLD2H', 'percent', 10, 1, 1)
+  VALUES ('HOLD2H', 'percent', 50, 1, 1)
 `).run();
 const twoHourCoupon = signup("two-hour-coupon@example.com", { couponCode: "HOLD2H" });
 assert.equal(db.prepare("SELECT usage_count FROM coupons WHERE code = 'HOLD2H'").get().usage_count, 1);

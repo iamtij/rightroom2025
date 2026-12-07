@@ -1397,8 +1397,11 @@ function RegistrationWizard() {
   function continueTicket() {
     if (!checkoutTier()) return;
     const comparison = memberRateComparison(member, tier?.code || "");
-    if (comparison && comparison.applied !== "promo") setPlan("full");
-    if (plan === "installment" && !installmentTest && !agreed && !(comparison && comparison.applied !== "promo")) {
+    const goldQuote = member?.gold?.products?.[tier?.code || ""];
+    const goldLocksFull = Boolean(goldQuote?.applied && !goldQuote.installment);
+    const trainingLocksFull = Boolean(comparison && comparison.applied !== "promo");
+    if (trainingLocksFull || goldLocksFull) setPlan("full");
+    if (plan === "installment" && !goldLocksFull && !trainingLocksFull && !installmentTest && !agreed) {
       setTicketError("Tick the 15-day agreement to pay in installments.");
       return;
     }
@@ -1960,7 +1963,7 @@ function RegistrationWizard() {
     const comparison = memberRateComparison(member, tier.code);
     const trainingLocks = Boolean(comparison && comparison.applied !== "promo");
     const goldQuote = member?.gold?.products?.[tier.code];
-    const goldOn = !trainingLocks && Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote);
+    const goldOn = !trainingLocks && Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote?.applied && goldQuote.full);
     const goldFull = goldOn ? goldQuote?.full : null;
     const goldInstallment = goldOn ? goldQuote?.installment : null;
     const claimFree = Boolean(goldOn && member?.gold?.code === "GOLD_FREE") || Boolean(trainingLocks && comparison?.applied === "gold" && member?.gold?.code === "GOLD_FREE");
@@ -2037,7 +2040,7 @@ function RegistrationWizard() {
             body="One payment of ₱50. Payment is open."
           />
         ) : null}
-        {tier.installmentCents && tier.rows.length > 0 ? (
+        {tier.installmentCents && tier.rows.length > 0 && !(goldOn && !goldInstallment) ? (
           <PayChoice
             selected={plan === "installment"}
             onSelect={() => { setPlan("installment"); clearCoupon(); }}
@@ -2085,12 +2088,12 @@ function RegistrationWizard() {
         ) : null}
         </>
         )}
-        {plan === "installment" && installmentTest && !(goldOn && member?.gold?.code === "GOLD_FREE") ? (
+        {plan === "installment" && installmentTest && !(goldOn && !goldInstallment) ? (
           <p className="m-0 rounded-xl bg-[#F6F4F1] p-3.5 text-[13px] leading-normal text-[#2A2A2E]">
             Day 0 is ₱100, due when you pay. Day 2 and day 3 are ₱50 each, counted from that payment. We'll email you one day before each of those due dates, at 9:00am Manila time.
           </p>
         ) : null}
-        {plan === "installment" && !installmentTest && !(goldOn && member?.gold?.code === "GOLD_FREE") ? (
+        {plan === "installment" && !installmentTest && !(goldOn && !goldInstallment) ? (
           <label className="flex items-start gap-2.5 rounded-xl bg-[#FBE9EA] p-3.5 text-[13px] leading-normal text-[#2A2A2E]">
             <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#D0202E]" checked={agreed} onChange={(event) => { setAgreed(event.target.checked); setTicketError(""); }} />
             <span>
@@ -2149,8 +2152,10 @@ function RegistrationWizard() {
     const applied = plan === "full" ? coupon : null;
     const couponWins = Boolean(applied && trainingLocks && applied.totalCents < (comparison?.totalCents || 0));
     const goldQuote = member?.gold?.products?.[tier.code];
-    const goldOn = !trainingLocks && Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote);
-    const goldSelected = goldOn ? (plan === "installment" ? goldQuote?.installment : goldQuote?.full) : null;
+    const goldOn = !trainingLocks && Boolean(member?.gold?.club && member.gold.code && member.gold.code !== "GOLD_NONE" && goldQuote?.applied && goldQuote.full);
+    const goldSelected = goldOn
+      ? (plan === "installment" && goldQuote?.installment ? goldQuote.installment : goldQuote?.full)
+      : null;
     const listTotal = trainingLocks
       ? comparison?.totalCents || 0
       : goldSelected ? goldSelected.listCents : plan === "installment" && tier.installmentCents ? tier.installmentCents : charging.fullCents;
