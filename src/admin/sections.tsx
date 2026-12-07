@@ -270,6 +270,84 @@ function shortDate(iso: string) {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, day)));
 }
 
+function utcDate(iso: string) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function addIsoDays(iso: string, days: number) {
+  const date = utcDate(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function manilaToday() {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Manila",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date()).map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+function startOfWeek(iso: string) {
+  const day = utcDate(iso).getUTCDay();
+  return addIsoDays(iso, day === 0 ? -6 : 1 - day);
+}
+
+function monthShort(iso: string) {
+  return new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" }).format(utcDate(iso));
+}
+
+const signupRanges = [
+  ["all", "All"],
+  ["week", "This week"],
+  ["last-week", "Last week"],
+  ["7", "7 days"],
+  ["30", "30 days"],
+  ["month", "This month"],
+  ["last-month", "Last month"],
+] as const;
+
+type SignupRange = (typeof signupRanges)[number][0] | "custom";
+
+function signupRangeBounds(preset: SignupRange, today: string, first: string, last: string, customFrom: string, customTo: string) {
+  if (preset === "week") return { from: startOfWeek(today), to: today };
+  if (preset === "last-week") {
+    const from = addIsoDays(startOfWeek(today), -7);
+    return { from, to: addIsoDays(from, 6) };
+  }
+  if (preset === "7") return { from: addIsoDays(today, -6), to: today };
+  if (preset === "30") return { from: addIsoDays(today, -29), to: today };
+  if (preset === "month") return { from: `${today.slice(0, 7)}-01`, to: today };
+  if (preset === "last-month") {
+    const end = addIsoDays(`${today.slice(0, 7)}-01`, -1);
+    return { from: `${end.slice(0, 7)}-01`, to: end };
+  }
+  if (preset === "custom") {
+    const from = customFrom || first;
+    const to = customTo || last;
+    return from <= to ? { from, to } : { from: to, to: from };
+  }
+  return { from: first, to: last };
+}
+
+function daysInRange(from: string, to: string) {
+  const days: string[] = [];
+  let cursor = from;
+  while (cursor <= to && days.length < 400) {
+    days.push(cursor);
+    const next = addIsoDays(cursor, 1);
+    if (next <= cursor) break;
+    cursor = next;
+  }
+  return days;
+}
+
 function Peso({ cents }: { cents: number }) {
   const amount = (cents / 100).toLocaleString("en-PH", { maximumFractionDigits: 0 });
   return (
@@ -290,9 +368,9 @@ function Kpi({ label, value, note, accent }: { label: string; value: ReactNode; 
   );
 }
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
+function Panel({ title, children, className = "" }: { title: string; children: ReactNode; className?: string }) {
   return (
-    <section className="flex flex-col gap-4 rounded-[14px] border border-[#E4E1DC] bg-white p-4">
+    <section className={`flex flex-col gap-4 rounded-[14px] border border-[#E4E1DC] bg-white p-4 ${className}`}>
       <h2 className="m-0 text-[15px] font-bold">{title}</h2>
       {children}
     </section>
@@ -397,19 +475,100 @@ function MethodRow({ label, detail, summary, cents, max, nested }: { label: stri
   );
 }
 
-function Columns({ rows }: { rows: { label: string; value: number }[] }) {
-  const max = Math.max(...rows.map((row) => row.value), 1);
+const dateField = "rounded-[10px] border border-[#D9D5CF] bg-white px-2 py-1.5 text-[13px] font-normal text-[#141416]";
+
+function SignupDateChart({ days }: { days: { day: string; signups: number }[] }) {
+  const today = manilaToday();
+  const sorted = [...days].sort((left, right) => left.day.localeCompare(right.day));
+  const first = sorted[0]?.day || today;
+  const last = sorted.at(-1)?.day || today;
+  const [preset, setPreset] = useState<SignupRange>("all");
+  const [customFrom, setCustomFrom] = useState(first);
+  const [customTo, setCustomTo] = useState(last);
+  const range = signupRangeBounds(preset, today, first, last, customFrom, customTo);
+  const counts = new Map(days.map((day) => [day.day, day.signups]));
+  const rows = daysInRange(range.from, range.to).map((day) => ({ day, signups: counts.get(day) || 0 }));
+  const total = rows.reduce((sum, row) => sum + row.signups, 0);
+  const max = Math.max(...rows.map((row) => row.signups), 1);
+  const roomy = rows.length > 0 && rows.length <= 10;
+  const rangeLabel = range.from === range.to ? shortDate(range.from) : `${shortDate(range.from)} – ${shortDate(range.to)}`;
+  const latest = last > today ? last : today;
+
+  function chooseCustom(from: string, to: string) {
+    if (!from || !to) return;
+    setCustomFrom(from);
+    setCustomTo(to);
+    setPreset("custom");
+  }
+
   return (
-    <div className="flex h-44 items-end gap-2">
-      {rows.map((row) => (
-        <div key={row.label} className="flex min-w-0 flex-1 flex-col items-center gap-2">
-          <span className="text-xs font-semibold">{row.value}</span>
-          <div className="flex h-28 w-full items-end rounded-t-[6px] bg-[#F6F4F1]">
-            <div className="w-full rounded-t-[6px] bg-[#D0202E]" style={{ height: `${Math.max(8, Math.round((row.value / max) * 100))}%` }} />
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap gap-1.5">
+        {signupRanges.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`rounded-full px-3 py-1 text-[12px] font-semibold ${preset === id ? "bg-[#141416] text-white" : "bg-[#F6F4F1] text-[#3A3A40]"}`}
+            onClick={() => setPreset(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#3A3A40]">
+          From
+          <input
+            className={dateField}
+            type="date"
+            value={range.from}
+            max={range.to || latest}
+            onChange={(event) => chooseCustom(event.target.value, event.target.value > range.to ? event.target.value : range.to)}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-[12px] font-semibold text-[#3A3A40]">
+          To
+          <input
+            className={dateField}
+            type="date"
+            value={range.to}
+            min={range.from}
+            max={latest}
+            onChange={(event) => chooseCustom(event.target.value < range.from ? event.target.value : range.from, event.target.value)}
+          />
+        </label>
+        <p className="m-0 pb-1.5 text-[13px] text-[#5C5C63]">{total} {total === 1 ? "signup" : "signups"} · {rangeLabel}</p>
+      </div>
+      {(days.length === 0 && preset === "all") || rows.length === 0 ? <p className="m-0 text-sm text-[#5C5C63]">Confirmed signups will show here by date.</p> : (
+        <div className="overflow-x-auto" role="img" aria-label={`${total} signups from ${rangeLabel}`}>
+          <div
+            className="flex min-w-full items-end gap-1"
+            style={{ width: `max(100%, ${rows.length * (roomy ? 52 : 32)}px)` }}
+          >
+            {rows.map((row, index) => {
+              const showMonth = index === 0 || row.day.slice(0, 7) !== rows[index - 1].day.slice(0, 7);
+              const height = row.signups === 0 ? 0 : Math.max(8, Math.round((row.signups / max) * 100));
+              const caption = `${shortDate(row.day)}, ${row.signups} ${row.signups === 1 ? "signup" : "signups"}`;
+              return (
+                <div key={row.day} className="flex min-w-0 flex-1 flex-col items-center gap-1" title={caption}>
+                  <span className="h-4 text-[11px] font-semibold leading-4">{row.signups || ""}</span>
+                  <div className="flex h-28 w-full items-end rounded-t-[6px] bg-[#F6F4F1]" aria-hidden="true">
+                    <div className="w-full rounded-t-[6px] bg-[#D0202E]" style={{ height: `${height}%` }} />
+                  </div>
+                  {roomy ? (
+                    <span className="text-center text-[11px] leading-tight text-[#5C5C63]">{shortDate(row.day)}</span>
+                  ) : (
+                    <>
+                      <span className="text-[11px] font-medium leading-none text-[#141416]">{Number(row.day.slice(8, 10))}</span>
+                      <span className="h-3 text-[10px] leading-none text-[#5C5C63]">{showMonth ? monthShort(row.day) : ""}</span>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
-          <span className="truncate text-[11px] text-[#5C5C63]">{row.label}</span>
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -643,8 +802,8 @@ function Dashboard({ onError }: { onError: (message: string) => void }) {
           })}
         </div>
       </Panel>
-      <div className="grid gap-3 lg:grid-cols-2">
-        <Panel title="Payments">
+      <div className="grid items-start gap-3 lg:grid-cols-5">
+        <Panel className="lg:col-span-2" title="Payments">
           <Donut
             slices={[
               { label: "Fully paid", value: data.plans.fullyPaid, color: chartColors.updated },
@@ -672,8 +831,8 @@ function Dashboard({ onError }: { onError: (message: string) => void }) {
             },
           ]} />
         </Panel>
-        <Panel title="Signups by date">
-          {data.byDay.length === 0 ? <p className="m-0 text-sm text-[#5C5C63]">Confirmed signups will show here by date.</p> : <Columns rows={data.byDay.map((day) => ({ label: shortDate(day.day), value: day.signups }))} />}
+        <Panel className="lg:col-span-3" title="Signups by date">
+          <SignupDateChart days={data.byDay} />
         </Panel>
       </div>
       <RegistrationPosterPanel onError={onError} />
