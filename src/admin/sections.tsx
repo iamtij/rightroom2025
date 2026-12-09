@@ -1,4 +1,5 @@
 import { Fragment, forwardRef, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Finance } from "./Finance";
 import { Pencil, Ticket, UserPlus } from "lucide-react";
 import { formatFeePercentInput, formatFeePesoInput } from "../../server/convenience-fee.js";
 import { previewTemplate, smsCreditCount } from "../../server/templates.js";
@@ -955,7 +956,7 @@ export function AdminSections() {
   useEffect(() => {
     api("/api/admin/me").then((me) => setRole(me.role === "super" ? "super" : "admin")).catch(() => setRole("admin"));
   }, []);
-  const sections = ["Dashboard", "Registrations", "Check-in", "Coupons", "Schedule", "Templates", "Messaging", "Members", "Chapters", "Settings", ...(role === "super" ? ["Admins"] : [])];
+  const sections = ["Dashboard", "Finance", "Registrations", "Check-in", "Coupons", "Schedule", "Templates", "Messaging", "Members", "Chapters", "Settings", ...(role === "super" ? ["Admins"] : [])];
   return (
     <div className="flex flex-col gap-5">
       <nav className="flex flex-wrap gap-2">
@@ -972,6 +973,7 @@ export function AdminSections() {
       </nav>
       {error ? <p className="m-0 text-sm text-[#A8131F]">{error}</p> : null}
       {section === "Dashboard" ? <Dashboard onError={setError} /> : null}
+      {section === "Finance" ? <Finance onError={setError} /> : null}
       {section === "Registrations" ? <Registrations onError={setError} focusReference={focusReference} onFocused={() => setFocusReference(null)} /> : null}
       {section === "Check-in" ? <CheckIn onError={setError} /> : null}
       {section === "Coupons" ? <Coupons onError={setError} /> : null}

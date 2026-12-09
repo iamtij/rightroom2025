@@ -14,6 +14,7 @@ import { assignFirstPaymentHold, expireRegistrationHold, firstPaymentHoldEnabled
 import { listFirstPaymentBackfillTargets } from "./backfill-payment-confirmations.js";
 import { sendEntryPassForRegistration, sendPaymentConfirmation, syncBuiltinSchedule } from "./reminders.js";
 import { dashboardStats } from "./dashboard.js";
+import { createRemittance, deleteRemittance, financeReport } from "./finance.js";
 import { buildRegistrationPoster, renderRegistrationPoster } from "./registration-poster.js";
 import { importChapters, listChapterProgress, listChapters, parseChapterCsv, saveChapter } from "./chapters.js";
 import { listMembers, lookupMember, memberContactClash, memberFromProof, memberOwnedRegistration, memberPreview, memberRegisterOptions, memberRequiresOtp, parseMemberCsv, registerMemberByAdmin, saveMember, toPublicMember, updateMemberProfile, updateMemberRecord } from "./members.js";
@@ -1183,6 +1184,39 @@ export function createApi() {
 
   router.get("/admin/dashboard", requireAdmin, (_req, res) => {
     res.json(dashboardStats(db()));
+  });
+
+  router.get("/admin/finance", requireAdmin, (req, res) => {
+    try {
+      res.json(financeReport(db(), {
+        from: req.query.from,
+        to: req.query.to,
+        types: req.query.types,
+      }));
+    } catch (error) {
+      const status = error.status === 400 ? 400 : 500;
+      res.status(status).json({ error: status === 400 ? error.message : "Finance report failed." });
+    }
+  });
+
+  router.post("/admin/finance/remittances", requireAdmin, (req, res) => {
+    const result = createRemittance(db(), req.body || {}, req.admin.id);
+    if (result.error) {
+      res.status(result.status || 400).json({ error: result.error });
+      return;
+    }
+    writeAudit(db(), req.admin.id, "finance.remittance", result.remittance.typeCode, result.remittance.amountCents);
+    res.status(201).json(result.remittance);
+  });
+
+  router.delete("/admin/finance/remittances/:id", requireAdmin, (req, res) => {
+    const result = deleteRemittance(db(), req.params.id);
+    if (result.error) {
+      res.status(result.status || 400).json({ error: result.error });
+      return;
+    }
+    writeAudit(db(), req.admin.id, "finance.remittance.delete", result.remittance.typeCode, result.remittance.amountCents);
+    res.json({ ok: true });
   });
 
   router.get("/admin/registration-poster.jpg", requireAdmin, async (req, res) => {

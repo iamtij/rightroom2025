@@ -403,6 +403,19 @@ CREATE TABLE IF NOT EXISTS comp_requests (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS remittances (
+  id INTEGER PRIMARY KEY,
+  remitted_on TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  type_code TEXT NOT NULL,
+  reference TEXT,
+  notes TEXT,
+  admin_user_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_remittances_type ON remittances(type_code, remitted_on);
 `;
 
 const PRODUCTS = [
