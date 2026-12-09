@@ -1,11 +1,20 @@
+import { FIRST_MOVER_JAN15_SCHEDULE } from "./first-mover-jan15.js";
+import { discountBaseCents, usesRegularDiscount } from "./training-director.js";
+
 export function priceCoupon(db, input) {
   const code = String(input.code || "").trim().toUpperCase();
   const product = db.prepare("SELECT * FROM ticket_products WHERE code = ? AND active = 1").get(input.productCode);
   if (!product) return { error: "Unknown ticket", status: 400 };
   const installment = input.paymentPlan === "installment";
-  const schedule = installment
-    ? db.prepare("SELECT sequence, kind, due_on, days_after, amount_cents FROM installment_plan_items WHERE product_id = ? ORDER BY sequence").all(product.id)
-    : [{ sequence: 1, kind: "full", due_on: input.registeredOn || null, amount_cents: product.full_price_cents }];
+  const januaryStart = input.installmentSchedule === "jan15";
+  if (januaryStart && (!installment || product.code !== "first_mover")) {
+    return { error: "January start is only for First Mover installment", status: 400 };
+  }
+  const schedule = januaryStart
+    ? FIRST_MOVER_JAN15_SCHEDULE.map((item) => ({ ...item }))
+    : installment
+      ? db.prepare("SELECT sequence, kind, due_on, days_after, amount_cents FROM installment_plan_items WHERE product_id = ? ORDER BY sequence").all(product.id)
+      : [{ sequence: 1, kind: "full", due_on: input.registeredOn || null, amount_cents: product.full_price_cents }];
   if (installment && (!product.allows_installment || schedule.length === 0)) {
     return { error: "This ticket is paid in full", status: 400 };
   }
@@ -35,27 +44,39 @@ export function priceCoupon(db, input) {
     return { error: "That coupon isn't for this currency.", status: 400 };
   }
 
+  const regularBase = !installment && usesRegularDiscount(product);
+  const discountList = regularBase ? discountBaseCents(product) : listCents;
   const raw = coupon.discount_type === "percent"
-    ? Math.round((listCents * coupon.discount_value) / 100)
+    ? Math.round((discountList * coupon.discount_value) / 100)
     : coupon.discount_value * 100;
-  const discountCents = Math.min(listCents, Math.max(0, raw));
-  const amounts = schedule.map((item) => ({ ...item }));
-  let remaining = discountCents;
-  for (let index = amounts.length - 1; index >= 0 && remaining > 0; index -= 1) {
-    const cut = Math.min(amounts[index].amount_cents, remaining);
-    amounts[index].amount_cents -= cut;
-    remaining -= cut;
+  const discountCents = Math.min(discountList, Math.max(0, raw));
+  const discountedTotal = discountList - discountCents;
+  if (regularBase && discountedTotal >= listCents) {
+    return { error: "That coupon doesn't lower this ticket.", status: 400 };
   }
+  const amounts = regularBase
+    ? [{ ...schedule[0], amount_cents: discountedTotal, list_amount_cents: discountList }]
+    : schedule.map((item) => ({ ...item }));
+  if (!regularBase) {
+    let remaining = discountCents;
+    for (let index = amounts.length - 1; index >= 0 && remaining > 0; index -= 1) {
+      const cut = Math.min(amounts[index].amount_cents, remaining);
+      amounts[index].amount_cents -= cut;
+      remaining -= cut;
+    }
+  }
+  const quotedList = regularBase ? discountList : listCents;
+  const quotedTotal = regularBase ? discountedTotal : listCents - discountCents;
   const later = amounts.slice(1).filter((item) => item.amount_cents > 0);
   const laterEach = later.length > 0 && later.every((item) => item.amount_cents === later[0].amount_cents) ? later[0].amount_cents : null;
   return {
     code: coupon.code,
     couponId: coupon.id,
     label: coupon.discount_type === "percent" ? `${coupon.discount_value}% off` : "Amount off",
-    discountCents,
+    discountCents: quotedList - quotedTotal,
     currency: product.currency,
-    listCents,
-    totalCents: listCents - discountCents,
+    listCents: quotedList,
+    totalCents: quotedTotal,
     dueTodayCents: amounts[0].amount_cents,
     laterCount: later.length,
     laterEachCents: laterEach,

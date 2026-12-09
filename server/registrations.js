@@ -1,9 +1,19 @@
 import crypto from "crypto";
 import { claimCoupon, priceCoupon } from "./coupons.js";
 import { registrationBalance, testTicketEnabled } from "./db.js";
+import { goldOnRegular, hitpayRewardPurpose, pricePlan, resolveGoldReward, scheduleNoteFromInstallments } from "./gold-club.js";
 import { syncRosterTickets } from "./members.js";
 import { stagingTestRegistrationAllowed } from "./staging-early-payments.js";
 import { addDays, manilaParts } from "./time.js";
+import { REGULAR_CENTS, buildComparison, discountBaseCents, trainingApplies, trainingOffer, usesRegularDiscount } from "./training-director.js";
+
+function januaryStartError() {
+  const error = new Error("January start is only for First Mover installment");
+  error.status = 400;
+  return error;
+}
+
+export { hitpayRewardPurpose, scheduleNoteFromInstallments };
 
 function dueOnFor(item, registeredOn) {
   if (item.kind === "days_after") return addDays(registeredOn, Number(item.days_after) || 0);
@@ -81,6 +91,49 @@ export function findRegistrationByContact(db, query) {
   return resolveRegistrationByContact(db, query).registration;
 }
 
+/** SQL predicate: registration alias `r` has at least one successful payment. */
+export const HAS_RECORDED_PAYMENT_SQL = `(
+  r.fully_paid_at IS NOT NULL
+  OR EXISTS (SELECT 1 FROM payments pay WHERE pay.registration_id = r.id)
+  OR EXISTS (
+    SELECT 1 FROM registration_installments ri
+    WHERE ri.registration_id = r.id AND (ri.amount_paid_cents > 0 OR ri.status = 'paid')
+  )
+)`;
+
+/** True once any installment/full payment has been recorded for this registration. */
+export function registrationHasRecordedPayment(db, registrationId) {
+  const id = Number(registrationId);
+  if (!id) return false;
+  const payment = db.prepare("SELECT 1 AS ok FROM payments WHERE registration_id = ? LIMIT 1").get(id);
+  if (payment) return true;
+  const installment = db.prepare(`
+    SELECT 1 AS ok FROM registration_installments
+    WHERE registration_id = ? AND (amount_paid_cents > 0 OR status = 'paid')
+    LIMIT 1
+  `).get(id);
+  if (installment) return true;
+  const row = db.prepare("SELECT fully_paid_at FROM registrations WHERE id = ?").get(id);
+  return Boolean(row?.fully_paid_at);
+}
+
+/** Timestamp of the first successful payment, or null when none. */
+export function firstPaidAt(db, registrationId) {
+  const id = Number(registrationId);
+  if (!id) return null;
+  const fromPayments = db.prepare(`
+    SELECT MIN(recorded_at) AS at FROM payments WHERE registration_id = ?
+  `).get(id);
+  if (fromPayments?.at) return fromPayments.at;
+  const fromInstallments = db.prepare(`
+    SELECT MIN(paid_at) AS at FROM registration_installments
+    WHERE registration_id = ? AND paid_at IS NOT NULL
+  `).get(id);
+  if (fromInstallments?.at) return fromInstallments.at;
+  const row = db.prepare("SELECT fully_paid_at FROM registrations WHERE id = ?").get(id);
+  return row?.fully_paid_at || null;
+}
+
 export function getRegistration(db, id) {
   const registration = db.prepare(`
     SELECT r.*, p.name AS product_name, p.code AS product_code, p.fee_bearer AS fee_bearer
@@ -96,6 +149,7 @@ export function getRegistration(db, id) {
   `).all(id);
   return {
     ...registration,
+    first_paid_at: firstPaidAt(db, id),
     balance_cents: registrationBalance(db, id),
     installment_count: installments.length,
     installments,
@@ -146,6 +200,89 @@ export function getEntryPass(db, qrToken) {
   };
 }
 
+function stampTraining(db, registrationId, member, appliedRate) {
+  const training = trainingOffer(member);
+  if (!training) return;
+  db.prepare(`
+    UPDATE registrations
+    SET training_role = ?, training_rate_cents = ?, applied_rate = ?
+    WHERE id = ?
+  `).run(training.role, training.rateCents, appliedRate, registrationId);
+}
+
+function trainingDecision(db, input, product, member) {
+  if (!trainingApplies(product, member)) return null;
+  const training = trainingOffer(member);
+  const goldReward = resolveGoldReward(member);
+  const fullSchedule = [{ kind: "full", due_on: input.registeredOn || null, amount_cents: discountBaseCents(product) }];
+  const gold = goldReward === "GOLD_NONE" ? null : pricePlan(fullSchedule, goldReward, product.currency);
+  const comparison = buildComparison({
+    promoCents: product.full_price_cents,
+    promoLabel: product.name,
+    training,
+    gold: gold ? { code: goldReward, totalCents: gold.totalCents } : null,
+  });
+  const couponCode = String(input.couponCode || "").trim();
+  if (couponCode) {
+    const quoted = priceCoupon(db, {
+      code: couponCode,
+      productCode: product.code,
+      paymentPlan: "full",
+      email: input.email,
+      today: input.registeredOn,
+      registeredOn: input.registeredOn,
+    });
+    if (quoted.error) return { error: quoted.error };
+    if (quoted.code && quoted.totalCents < comparison.totalCents) {
+      return { mode: "coupon", comparison, training, goldReward, quoted };
+    }
+  }
+  if (comparison.applied === "promo") return { mode: "promo", comparison, training, goldReward };
+  if (comparison.applied === "gold") {
+    return {
+      mode: "gold",
+      comparison,
+      training,
+      goldReward,
+      gold,
+      amounts: gold.rows.map((row, index) => ({
+        ...fullSchedule[index],
+        amount_cents: row.amountCents,
+        list_amount_cents: row.listAmountCents,
+        covered: row.covered,
+      })),
+      totalCents: gold.totalCents,
+    };
+  }
+  return {
+    mode: "training",
+    comparison,
+    training,
+    goldReward,
+    amounts: [{
+      kind: "full",
+      due_on: input.registeredOn || null,
+      amount_cents: training.rateCents,
+      list_amount_cents: REGULAR_CENTS,
+      covered: false,
+    }],
+    totalCents: training.rateCents,
+  };
+}
+
+function memberForInput(db, input) {
+  if (input.member?.id) return input.member;
+  const email = String(input.email || "").trim().toLowerCase();
+  if (email) {
+    const byEmail = db.prepare("SELECT * FROM members WHERE email = ?").get(email);
+    if (byEmail) return byEmail;
+  }
+  const key = phoneKey(input.mobile);
+  if (!key) return null;
+  const byPhone = db.prepare("SELECT * FROM members WHERE phone_key = ?").all(key);
+  return byPhone.length === 1 ? byPhone[0] : null;
+}
+
 export function createRegistration(db, input) {
   const run = db.transaction(() => {
     if (input.productCode === "test" && !testTicketEnabled()) throw new Error("Unknown ticket");
@@ -163,6 +300,10 @@ export function createRegistration(db, input) {
     }
     const product = db.prepare("SELECT * FROM ticket_products WHERE code = ? AND active = 1").get(input.productCode);
     if (!product) throw new Error("Unknown ticket");
+    const januaryStart = input.installmentSchedule === "jan15";
+    if (januaryStart && (input.productCode !== "first_mover" || input.paymentPlan !== "installment")) {
+      throw januaryStartError();
+    }
     if (input.paymentPlan === "installment" && !product.allows_installment) {
       throw new Error("This ticket is paid in full");
     }
@@ -172,36 +313,107 @@ export function createRegistration(db, input) {
     if (input.paymentPlan === "installment" && plan.length === 0) {
       throw new Error("This ticket has no installment schedule");
     }
-    const priced = input.couponCode
-      ? claimCoupon(db, {
+    const member = memberForInput(db, input);
+    const decision = member ? trainingDecision(db, input, product, member) : null;
+    if (decision?.error) throw new Error(decision.error);
+    const replaced = decision && decision.mode !== "promo" ? decision : null;
+    let paymentPlan = replaced ? "full" : input.paymentPlan;
+    if (januaryStart && replaced) throw januaryStartError();
+    const goldReward = replaced ? decision.goldReward : member ? resolveGoldReward(member) : "GOLD_NONE";
+    const scheduleInput = januaryStart && paymentPlan === "installment" ? { installmentSchedule: "jan15" } : {};
+    let priced = replaced?.mode === "coupon" ? null : replaced ? { code: "", amounts: decision.amounts } : null;
+    if (replaced?.mode === "coupon") {
+      priced = claimCoupon(db, {
         code: input.couponCode,
         productCode: input.productCode,
-        paymentPlan: input.paymentPlan,
+        paymentPlan: "full",
         email: input.email,
         today: input.registeredOn,
         registeredOn: input.registeredOn,
-      })
-      : priceCoupon(db, {
-        productCode: input.productCode,
-        paymentPlan: input.paymentPlan,
-        registeredOn: input.registeredOn,
       });
+      if (priced.error) throw new Error(priced.error);
+    }
+    if (!priced) {
+      priced = goldReward !== "GOLD_NONE"
+        ? priceCoupon(db, {
+          productCode: input.productCode,
+          paymentPlan,
+          registeredOn: input.registeredOn,
+          ...scheduleInput,
+        })
+        : input.couponCode
+          ? claimCoupon(db, {
+            code: input.couponCode,
+            productCode: input.productCode,
+            paymentPlan,
+            email: input.email,
+            today: input.registeredOn,
+            registeredOn: input.registeredOn,
+            ...scheduleInput,
+          })
+          : priceCoupon(db, {
+            productCode: input.productCode,
+            paymentPlan,
+            registeredOn: input.registeredOn,
+            ...scheduleInput,
+          });
+    }
     if (priced.error) throw new Error(priced.error);
+    const regularGold = !replaced && usesRegularDiscount(product) ? goldOnRegular(product, goldReward) : null;
+    const goldBeatsPlan = Boolean(regularGold && regularGold.totalCents <= priced.totalCents);
+    if (goldBeatsPlan) paymentPlan = "full";
+    if (januaryStart && paymentPlan !== "installment") throw januaryStartError();
+    const gold = replaced
+      ? (decision.mode === "gold" ? decision.gold : null)
+      : goldBeatsPlan
+        ? regularGold
+        : goldReward === "GOLD_NONE" || usesRegularDiscount(product)
+          ? null
+          : pricePlan(priced.amounts, goldReward, product.currency);
+    const amounts = replaced
+      ? (decision.mode === "coupon"
+        ? priced.amounts
+        : decision.amounts)
+      : gold && usesRegularDiscount(product)
+        ? [{
+          kind: "full",
+          due_on: input.registeredOn || null,
+          amount_cents: gold.totalCents,
+          list_amount_cents: gold.listCents,
+          covered: gold.totalCents === 0,
+        }]
+        : gold
+          ? gold.rows.map((row, index) => ({
+            ...priced.amounts[index],
+            amount_cents: row.amountCents,
+            list_amount_cents: row.listAmountCents,
+            covered: row.covered,
+          }))
+          : priced.amounts;
+    const totalCents = replaced
+      ? (decision.mode === "coupon" ? priced.totalCents : decision.totalCents)
+      : gold ? gold.totalCents : priced.totalCents;
+    if (totalCents === 0 && goldReward !== "GOLD_FREE") {
+      const error = new Error("That coupon can't cover the full ticket.");
+      error.status = 400;
+      throw error;
+    }
     const result = db.prepare(`
       INSERT INTO registrations (
         reference, product_id, payment_plan, full_name, email, mobile, phone_key,
         amount_due_cents, currency, status, registered_on,
-        attendee_type, business, industry, chapter, invited_by, plan_status, coupon_code, resume_token
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        attendee_type, business, industry, chapter, invited_by, plan_status, coupon_code, resume_token,
+        gold_club, gold_reward_at, gold_reward_current, gold_reward_status, gold_list_cents, gold_discount_cents
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       reference(),
       product.id,
-      input.paymentPlan,
+      paymentPlan,
       input.fullName.trim(),
       input.email.trim().toLowerCase(),
       input.mobile.trim(),
       phoneKey(input.mobile) || null,
-      priced.totalCents,
+      totalCents,
       product.currency,
       input.registeredOn,
       input.attendeeType || "guest",
@@ -209,15 +421,23 @@ export function createRegistration(db, input) {
       input.industry?.trim() || null,
       input.chapter?.trim() || null,
       input.invitedBy?.trim() || null,
-      priced.code || null,
+      gold ? null : priced.code || null,
       token(),
+      member && Number(member.gold_club) ? 1 : 0,
+      member ? goldReward : null,
+      member ? goldReward : null,
+      member && Number(member.gold_club) ? "provisional" : null,
+      gold ? gold.listCents : null,
+      gold ? gold.discountCents : null,
     );
     const insertItem = db.prepare(`
-      INSERT INTO registration_installments (registration_id, sequence, kind, due_on, days_after, amount_cents)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO registration_installments (
+        registration_id, sequence, kind, due_on, days_after, amount_cents, list_amount_cents, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    priced.amounts.forEach((item, index) => {
-      if (item.amount_cents <= 0 && index > 0) return;
+    amounts.forEach((item, index) => {
+      const covered = Boolean(item.covered);
+      if (item.amount_cents <= 0 && index > 0 && !covered) return;
       insertItem.run(
         result.lastInsertRowid,
         index + 1,
@@ -225,17 +445,40 @@ export function createRegistration(db, input) {
         dueOnFor(item, input.registeredOn),
         item.kind === "days_after" ? Number(item.days_after) || 0 : null,
         item.amount_cents,
+        item.list_amount_cents ?? item.amount_cents,
+        covered ? "waived" : "due",
       );
     });
-    if (priced.totalCents === 0) {
-      const error = new Error("That coupon can't cover the full ticket.");
-      error.status = 400;
-      throw error;
+    if (decision) {
+      const appliedRate = replaced ? decision.mode : (priced.code ? "coupon" : "promo");
+      stampTraining(db, result.lastInsertRowid, member, appliedRate);
+    }
+    if (goldReward === "GOLD_FREE" && (!replaced || decision.mode === "gold")) {
+      db.prepare(`
+        UPDATE registrations
+        SET qr_token = ?, fully_paid_at = ?, plan_status = 'fully_paid'
+        WHERE id = ?
+      `).run(token(), new Date().toISOString(), result.lastInsertRowid);
     }
     return result.lastInsertRowid;
   });
   const registration = getRegistration(db, run());
   syncRosterTickets(db, { email: registration.email, mobile: registration.mobile });
+  import("./messaging.js").then(({ syncRegistrationAudienceTags }) => {
+    syncRegistrationAudienceTags(db, registration.id);
+  }).catch((error) => {
+    console.error("[messaging] audience tag sync failed", error);
+  });
+  if (
+    input.notify !== false
+    && registration.gold_reward_current === "GOLD_FREE"
+    && registration.qr_token
+    && registration.balance_cents === 0
+  ) {
+    import("./reminders.js").then(({ queueEntryPassAfterPayment }) => {
+      queueEntryPassAfterPayment(db, registration.id);
+    });
+  }
   return registration;
 }
 
@@ -308,6 +551,11 @@ export function cancelRegistration(db, id) {
   const current = db.prepare("SELECT email, mobile FROM registrations WHERE id = ?").get(id);
   db.prepare("UPDATE registrations SET status = 'cancelled' WHERE id = ? AND status != 'cancelled'").run(id);
   if (current) syncRosterTickets(db, current, { clear: true });
+  import("./messaging.js").then(({ syncRegistrationAudienceTags }) => {
+    syncRegistrationAudienceTags(db, id);
+  }).catch((error) => {
+    console.error("[messaging] audience tag sync failed", error);
+  });
   return getRegistration(db, id);
 }
 
@@ -330,6 +578,46 @@ export function discardUnopenedRegistration(db, id) {
   return true;
 }
 
+export function payInFullEligible(registration) {
+  if (!registration || registration.payment_plan !== "installment") return false;
+  if (registration.balance_cents <= 0) return false;
+  const open = registration.installments.filter((item) => item.status !== "paid" && item.status !== "waived");
+  return open.length > 1;
+}
+
+/** Apply one gateway payment across every open installment (idempotent on externalReference). */
+export function recordPayInFullFromGateway(db, input) {
+  const externalReference = String(input.externalReference || "").trim();
+  if (!externalReference) throw new Error("Missing payment reference");
+  const prefix = `${externalReference}:`;
+  const existing = db.prepare("SELECT id FROM payments WHERE external_reference LIKE ? LIMIT 1").get(`${prefix}%`);
+  if (existing) return getRegistration(db, input.registrationId);
+
+  const registration = getRegistration(db, input.registrationId);
+  if (!registration || registration.status !== "confirmed") throw new Error("Registration is not payable");
+  if (input.amountCents !== registration.balance_cents) {
+    throw new Error("Payment does not match the amount still due");
+  }
+  let current = registration;
+  let guard = 0;
+  while (current.balance_cents > 0 && guard < 24) {
+    const due = current.installments.find((item) => item.status === "due");
+    if (!due) break;
+    const remaining = due.amount_cents - due.amount_paid_cents;
+    if (remaining <= 0) break;
+    current = recordPayment(db, {
+      registrationId: current.id,
+      installmentId: due.id,
+      amountCents: remaining,
+      method: input.method || null,
+      externalReference: `${externalReference}:${due.id}`,
+    });
+    guard += 1;
+  }
+  if (current.balance_cents !== 0) throw new Error("Payment allocation failed");
+  return current;
+}
+
 export function recordPayment(db, input) {
   const run = db.transaction(() => {
     const registration = getRegistration(db, input.registrationId);
@@ -342,9 +630,9 @@ export function recordPayment(db, input) {
     if (input.amountCents <= 0 || input.amountCents > remaining) {
       throw new Error("Payment does not match the amount still due");
     }
-    db.prepare(`
-      INSERT INTO payments (registration_id, installment_id, amount_cents, currency, method, external_reference, admin_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+    const paymentInsert = db.prepare(`
+      INSERT INTO payments (registration_id, installment_id, amount_cents, currency, method, external_reference, notes, admin_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       registration.id,
       target.id,
@@ -352,8 +640,10 @@ export function recordPayment(db, input) {
       registration.currency,
       input.method || null,
       input.externalReference || null,
+      input.notes || null,
       input.adminUserId || null,
     );
+    const paymentId = paymentInsert.lastInsertRowid;
     if (input.adminUserId) {
       const action = input.method === "comp" ? "registration.comp" : "registration.payment";
       db.prepare(`
@@ -385,12 +675,22 @@ export function recordPayment(db, input) {
         WHERE id = ?
       `).run(token(), new Date().toISOString(), registration.id);
     }
-    return registration.id;
+    return { registrationId: registration.id, paymentId };
   });
-  const registrationId = run();
+  const { registrationId, paymentId } = run();
   const updated = getRegistration(db, registrationId);
-  if (updated.balance_cents === 0 && updated.fully_paid_at && updated.qr_token) {
-    import("./reminders.js").then(({ queueEntryPassAfterPayment }) => queueEntryPassAfterPayment(db, registrationId));
+  import("./messaging.js").then(({ syncRegistrationAudienceTags }) => {
+    syncRegistrationAudienceTags(db, registrationId);
+  }).catch((error) => {
+    console.error("[messaging] audience tag sync failed", error);
+  });
+  if (input.notify !== false) {
+    import("./reminders.js").then(({ queuePaymentConfirmationAfterPayment, queueEntryPassAfterPayment }) => {
+      queuePaymentConfirmationAfterPayment(db, registrationId, paymentId);
+      if (updated.balance_cents === 0 && updated.fully_paid_at && updated.qr_token) {
+        queueEntryPassAfterPayment(db, registrationId);
+      }
+    });
   }
   return updated;
 }
