@@ -21,8 +21,6 @@ type FinanceRow = FinanceOption & {
   grossCents: number;
   feeCents: number;
   netCents: number;
-  remittedCents: number;
-  balanceCents: number;
   inTotals: boolean;
 };
 
@@ -43,7 +41,8 @@ type Remittance = {
   remittedOn: string;
   amountCents: number;
   currency: "PHP" | "USD";
-  typeCode: string;
+  bankName: string;
+  bankAccount: string;
   typeLabel: string;
   reference: string;
   notes: string;
@@ -130,10 +129,10 @@ function MoneyTable({ rows }: { rows: FinanceRow[] }) {
   let previous = "";
   return (
     <div className="overflow-x-auto rounded-[14px] border border-[#E4E1DC] bg-white">
-      <table className="w-full min-w-[980px] border-collapse text-left text-sm">
+      <table className="w-full min-w-[760px] border-collapse text-left text-sm">
         <thead>
           <tr>
-            {["Type", "Fee rate", "Payments", "Gross", "Fee", "Net", "Remitted", "Balance"].map((column) => (
+            {["Type", "Fee rate", "Payments", "Gross", "Fee", "Net"].map((column) => (
               <th key={column} className={`${thClass} ${column === "Type" || column === "Fee rate" ? "" : "text-right"}`}>{column}</th>
             ))}
           </tr>
@@ -147,7 +146,7 @@ function MoneyTable({ rows }: { rows: FinanceRow[] }) {
               <Fragment key={`${row.currency}-${row.code}`}>
                 {header ? (
                   <tr>
-                    <td colSpan={8} className="border-t border-[#E4E1DC] bg-[#F6F4F1] px-3 py-2 text-[12px] font-bold uppercase tracking-[0.04em] text-[#5C5C63]">
+                    <td colSpan={6} className="border-t border-[#E4E1DC] bg-[#F6F4F1] px-3 py-2 text-[12px] font-bold uppercase tracking-[0.04em] text-[#5C5C63]">
                       {row.groupLabel}{row.inTotals ? "" : " · not in the totals above"}
                     </td>
                   </tr>
@@ -159,8 +158,6 @@ function MoneyTable({ rows }: { rows: FinanceRow[] }) {
                   <td className={`${tdClass} text-right`}>{money(row.grossCents)}</td>
                   <td className={`${tdClass} text-right`}>{money(row.feeCents)}</td>
                   <td className={`${tdClass} text-right`}>{money(row.netCents)}</td>
-                  <td className={`${tdClass} text-right`}>{money(row.remittedCents)}</td>
-                  <td className={`${tdClass} text-right ${row.balanceCents > 0 ? "font-semibold text-[#D0202E]" : ""}`}>{money(row.balanceCents)}</td>
                 </tr>
               </Fragment>
             );
@@ -180,7 +177,8 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
   const [remittedOn, setRemittedOn] = useState(manilaToday);
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState<"PHP" | "USD">("PHP");
-  const [typeCode, setTypeCode] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [bankAccount, setBankAccount] = useState("");
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -194,7 +192,6 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
       if (id !== request.current) return;
       onError("");
       setReport(payload);
-      setTypeCode((current) => current || payload.options[0]?.code || "");
     }).catch((error) => {
       if (id !== request.current) return;
       onError(error instanceof Error ? error.message : "Could not load finance");
@@ -212,7 +209,7 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
     try {
       await api("/api/admin/finance/remittances", {
         method: "POST",
-        body: JSON.stringify({ remittedOn, amount, currency, typeCode, reference, notes }),
+        body: JSON.stringify({ remittedOn, amount, currency, bankName, bankAccount, reference, notes }),
       });
       setAmount("");
       setReference("");
@@ -226,7 +223,8 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
   }
 
   async function remove(row: Remittance) {
-    if (!window.confirm(`Remove the ${formatCents(row.amountCents, row.currency)} remittance for ${row.typeLabel}?`)) return;
+    const destination = row.bankName || row.typeLabel || "this bank";
+    if (!window.confirm(`Remove the ${formatCents(row.amountCents, row.currency)} transfer to ${destination}?`)) return;
     setRemoving(row.id);
     onError("");
     try {
@@ -251,7 +249,7 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
       <div className="flex flex-col gap-2">
         <h1 className="m-0 font-archivo text-[28px] font-extrabold">Finance</h1>
         <p className="m-0 max-w-[760px] text-sm leading-normal text-[#5C5C63]">
-          Gross is what buyers were charged. Fee is the convenience fee stored on that charge, shown separately from the rate set for each payment type. Net is gross minus that fee. Remitted is money already paid out to IBMC. Balance is net minus remitted for the same payment types and dates.
+          Collected payments sit in this wallet until they are transferred to a bank. Gross is what buyers were charged. Fee is the convenience fee on that charge. Net is gross minus that fee. Remitted is the amount already sent to a bank account. Balance is the net still in the wallet.
         </p>
       </div>
 
@@ -302,9 +300,14 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
                 <Kpi label="Gross" value={formatCents(bucket.grossCents, bucket.currency)} note="Charged to buyers" />
                 <Kpi label="Fee" value={formatCents(bucket.feeCents, bucket.currency)} note="Convenience fee on those charges" />
                 <Kpi label="Net" value={formatCents(bucket.netCents, bucket.currency)} note="Gross minus the fee" />
-                <Kpi label="Remitted" value={formatCents(bucket.remittedCents, bucket.currency)} note="Payouts recorded in this view" />
-                <Kpi label="Balance" value={formatCents(bucket.balanceCents, bucket.currency)} note="Net not yet remitted" accent={bucket.balanceCents !== 0} />
+                <Kpi label="Remitted" value={formatCents(bucket.remittedCents, bucket.currency)} note="Transferred to a bank" />
+                <Kpi label="Balance" value={formatCents(bucket.balanceCents, bucket.currency)} note="Still in the wallet" accent={bucket.balanceCents !== 0} />
               </div>
+            ) : null}
+            {types.length ? (
+              <p className="m-0 text-[13px] text-[#5C5C63]">
+                Bank transfers cover the whole wallet. Gross, Fee, and Net follow the payment types above. Remitted is every transfer in this date range.
+              </p>
             ) : null}
             {bucket.recordedNetCents ? (
               <p className="m-0 text-[13px] text-[#5C5C63]">
@@ -322,7 +325,7 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
 
       <form className="flex flex-col gap-3 rounded-[14px] border border-[#E4E1DC] bg-white p-4" onSubmit={record}>
         <h2 className="m-0 text-[15px] font-bold">Record a remittance</h2>
-        <p className="m-0 text-[13px] leading-normal text-[#5C5C63]">One payment type per payout. Record a separate line when a payout covers more than one type.</p>
+        <p className="m-0 text-[13px] leading-normal text-[#5C5C63]">Record the bank and account this wallet transferred the amount to. A transfer is not tied to one payment type.</p>
         <div className="flex flex-wrap items-end gap-3">
           <label className={labelClass}>Date
             <input className={field} type="date" required value={remittedOn} onChange={(event) => setRemittedOn(event.target.value)} />
@@ -336,14 +339,11 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
               <option value="USD">US dollars</option>
             </select>
           </label>
-          <label className={labelClass}>Payment type
-            <select className={field} required value={typeCode} onChange={(event) => setTypeCode(event.target.value)}>
-              {grouped(report?.options || []).map((group) => (
-                <optgroup key={group.id} label={group.label}>
-                  {group.options.map((option) => <option key={option.code} value={option.code}>{option.label}</option>)}
-                </optgroup>
-              ))}
-            </select>
+          <label className={labelClass}>Bank name
+            <input className={`${field} w-[180px]`} required maxLength={80} value={bankName} onChange={(event) => setBankName(event.target.value)} />
+          </label>
+          <label className={labelClass}>Bank account
+            <input className={`${field} w-[180px]`} required maxLength={40} value={bankAccount} onChange={(event) => setBankAccount(event.target.value)} />
           </label>
           <label className={labelClass}>Reference
             <input className={field} value={reference} maxLength={120} onChange={(event) => setReference(event.target.value)} />
@@ -353,7 +353,7 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
           <input className={field} value={notes} maxLength={400} onChange={(event) => setNotes(event.target.value)} />
         </label>
         <div>
-          <button type="submit" className={buttonClass} disabled={saving || !typeCode}>{saving ? "Saving" : "Record remittance"}</button>
+          <button type="submit" className={buttonClass} disabled={saving}>{saving ? "Saving" : "Record remittance"}</button>
         </div>
       </form>
 
@@ -362,7 +362,7 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
           <table className="w-full min-w-[760px] border-collapse text-left text-sm">
             <thead>
               <tr>
-                {["Date", "Type", "Amount", "Reference", "Notes", ""].map((column) => (
+                {["Date", "Bank", "Account", "Amount", "Reference", "Notes", ""].map((column) => (
                   <th key={column || "remove"} className={thClass}>{column}</th>
                 ))}
               </tr>
@@ -371,7 +371,8 @@ export function Finance({ onError }: { onError: (message: string) => void }) {
               {report.remittances.map((row) => (
                 <tr key={row.id}>
                   <td className={tdClass}>{shortDate(row.remittedOn)}</td>
-                  <td className={`${tdClass} font-semibold`}>{row.typeLabel}</td>
+                  <td className={`${tdClass} font-semibold`}>{row.bankName || row.typeLabel}</td>
+                  <td className={tdClass}>{row.bankAccount}</td>
                   <td className={tdClass}>{formatCents(row.amountCents, row.currency)}</td>
                   <td className={tdClass}>{row.reference}</td>
                   <td className={tdClass}>{row.notes}</td>

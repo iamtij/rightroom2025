@@ -134,9 +134,9 @@ function seed(db) {
   `).run(cancelled.id, cancelled.installments[0].id, JUNE);
   cancelRegistration(db, cancelled.id);
 
-  createRemittance(db, { remittedOn: "2026-01-15", amount: "50.00", typeCode: "hitpay:card", reference: "JAN-CARD" });
-  createRemittance(db, { remittedOn: "2026-06-10", amount: "400.00", typeCode: "hitpay:qr", reference: "JUN-QR" });
-  createRemittance(db, { remittedOn: "2026-06-10", amount: "100.00", typeCode: "upay:instapay", reference: "JUN-UPAY" });
+  createRemittance(db, { remittedOn: "2026-01-15", amount: "50.00", bankName: "BDO", bankAccount: "001234567890", reference: "JAN-CARD" });
+  createRemittance(db, { remittedOn: "2026-06-10", amount: "400.00", bankName: "BPI", bankAccount: "009876543210", reference: "JUN-QR" });
+  createRemittance(db, { remittedOn: "2026-06-10", amount: "100.00", bankName: "UnionBank", bankAccount: "101122334455", reference: "JUN-UPAY" });
 }
 
 function assertScenario(db) {
@@ -151,19 +151,19 @@ function assertScenario(db) {
   assert.equal(php.recordedNetCents, 12_000);
 
   expectMoney(typeRow(report, "hitpay:qr"), {
-    count: 1, grossCents: 103_000, feeCents: 3_000, netCents: 100_000, remittedCents: 40_000, balanceCents: 60_000, feeRate: "1.5%", inTotals: true,
+    count: 1, grossCents: 103_000, feeCents: 3_000, netCents: 100_000, feeRate: "1.5%", inTotals: true,
   });
   expectMoney(typeRow(report, "hitpay:online"), {
-    count: 1, grossCents: 10_000, feeCents: 0, netCents: 10_000, remittedCents: 0, balanceCents: 10_000, feeRate: "2%", inTotals: true,
+    count: 1, grossCents: 10_000, feeCents: 0, netCents: 10_000, feeRate: "2%", inTotals: true,
   });
   expectMoney(typeRow(report, "hitpay:card"), {
-    count: 1, grossCents: 51_500, feeCents: 1_500, netCents: 50_000, remittedCents: 5_000, balanceCents: 45_000, feeRate: "3.5% or ₱15", inTotals: true,
+    count: 1, grossCents: 51_500, feeCents: 1_500, netCents: 50_000, feeRate: "3.5% or ₱15", inTotals: true,
   });
   expectMoney(typeRow(report, "paynamics:gc"), {
-    label: "GCash", count: 1, grossCents: 20_400, feeCents: 400, netCents: 20_000, remittedCents: 0, balanceCents: 20_000, feeRate: "2%", inTotals: true,
+    label: "GCash", count: 1, grossCents: 20_400, feeCents: 400, netCents: 20_000, feeRate: "2%", inTotals: true,
   });
   expectMoney(typeRow(report, "upay:instapay"), {
-    count: 1, grossCents: 101_000, feeCents: 1_000, netCents: 100_000, remittedCents: 10_000, balanceCents: 90_000, feeRate: "1%", inTotals: true,
+    count: 1, grossCents: 101_000, feeCents: 1_000, netCents: 100_000, feeRate: "1%", inTotals: true,
   });
   expectMoney(typeRow(report, "admin"), {
     count: 1, grossCents: 8_000, feeCents: 0, netCents: 8_000, feeRate: "—", inTotals: false,
@@ -190,20 +190,22 @@ function assertScenario(db) {
   assert.equal(junePhp.remittedCents, 50_000);
   assert.equal(junePhp.balanceCents, 220_000);
   assert.equal(typeRow(june, "hitpay:online"), undefined);
-  assert.equal(typeRow(june, "hitpay:card").remittedCents, 0);
   assert.equal(june.remittances.length, 2);
+  assert.equal(june.remittances.find((row) => row.reference === "JUN-QR").bankName, "BPI");
+  assert.equal(june.remittances.find((row) => row.reference === "JUN-QR").bankAccount, "009876543210");
 
   const picked = financeReport(db, { types: ["hitpay:qr", "paynamics:gc"] });
   const pickedPhp = pesos(picked);
   assert.equal(pickedPhp.grossCents, 123_400);
   assert.equal(pickedPhp.feeCents, 3_400);
   assert.equal(pickedPhp.netCents, 120_000);
-  assert.equal(pickedPhp.remittedCents, 40_000);
-  assert.equal(pickedPhp.balanceCents, 80_000);
+  assert.equal(pickedPhp.remittedCents, 55_000);
+  assert.equal(pickedPhp.balanceCents, 65_000);
+  assert.equal(picked.remittances.length, 3);
   assert.deepEqual(pickedPhp.rows.map((row) => row.code), ["hitpay:qr", "paynamics:gc"]);
 
   const emptyOnline = financeReport(db, { from: "2026-06-01", types: ["hitpay:online"] });
-  expectMoney(typeRow(emptyOnline, "hitpay:online"), { count: 0, grossCents: 0, feeCents: 0, netCents: 0, remittedCents: 0, balanceCents: 0 });
+  expectMoney(typeRow(emptyOnline, "hitpay:online"), { count: 0, grossCents: 0, feeCents: 0, netCents: 0 });
   assert.equal(pesos(emptyOnline).grossCents, 0);
 
   const recorded = financeReport(db, { types: ["admin"] });
@@ -220,21 +222,24 @@ function assertScenario(db) {
   assert.throws(() => financeReport(db, { from: "2026-07-02", to: "2026-06-01" }), /start date must be on or before/);
   assert.throws(() => financeReport(db, { types: ["nope"] }), /Choose a payment type/);
 
-  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "0", typeCode: "hitpay:qr" }).error, "Enter a remitted amount.");
-  assert.equal(createRemittance(db, { remittedOn: "yesterday", amount: "10", typeCode: "hitpay:qr" }).error, "Enter the date this was remitted.");
-  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "10", typeCode: "missing" }).error, "Choose a payment type.");
-  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "10", typeCode: "hitpay:qr", notes: "x".repeat(401) }).error, "Notes must be 400 characters or fewer.");
+  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "0", bankName: "BDO", bankAccount: "001234567890" }).error, "Enter a remitted amount.");
+  assert.equal(createRemittance(db, { remittedOn: "yesterday", amount: "10", bankName: "BDO", bankAccount: "001234567890" }).error, "Enter the date this was remitted.");
+  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "10", bankAccount: "001234567890" }).error, "Enter the bank name.");
+  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "10", bankName: "BDO" }).error, "Enter the bank account.");
+  assert.equal(createRemittance(db, { remittedOn: "2026-06-01", amount: "10", bankName: "BDO", bankAccount: "001234567890", notes: "x".repeat(401) }).error, "Notes must be 400 characters or fewer.");
 
   const created = createRemittance(db, {
     remittedOn: "2026-06-11",
     amount: "1,000.50",
     currency: "PHP",
-    typeCode: "hitpay:qr",
+    bankName: "BDO",
+    bankAccount: "001234567890",
     reference: "OR-1",
     notes: "Test payout",
   }, 7);
   assert.equal(created.remittance.amountCents, 100_050);
-  assert.equal(created.remittance.typeLabel, "HitPay QR");
+  assert.equal(created.remittance.bankName, "BDO");
+  assert.equal(created.remittance.bankAccount, "001234567890");
   assert.equal(created.remittance.reference, "OR-1");
   assert.equal(pesos(financeReport(db)).remittedCents, 155_050);
   const removed = deleteRemittance(db, created.remittance.id);
@@ -272,7 +277,7 @@ async function checkHttp() {
   insertHitpay(seeded, qr, { session: "http-qr", channel: "qr", gross: 103_000, fee: 3_000, at: JUNE });
   const comp = signup(seeded, "http-comp@example.com", "09173000002");
   insertPayment(seeded, comp, { amount: 5_000, method: "comp", external: "http-comp", at: JUNE });
-  createRemittance(seeded, { remittedOn: "2026-06-10", amount: "200.00", typeCode: "hitpay:qr", reference: "HTTP-QR" });
+  createRemittance(seeded, { remittedOn: "2026-06-10", amount: "200.00", bankName: "BDO", bankAccount: "001234567890", reference: "HTTP-QR" });
 
   const { createApi } = await import("./api.js");
   const app = createApi();
@@ -315,7 +320,7 @@ async function checkHttp() {
     const rejected = await fetch(`${base}/api/admin/finance/remittances`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookie },
-      body: JSON.stringify({ remittedOn: "2026-06-12", amount: "0", typeCode: "hitpay:qr" }),
+      body: JSON.stringify({ remittedOn: "2026-06-12", amount: "0", bankName: "BDO", bankAccount: "001234567890" }),
     });
     assert.equal(rejected.status, 400);
 
@@ -326,7 +331,8 @@ async function checkHttp() {
         remittedOn: "2026-06-12",
         amount: "50.00",
         currency: "PHP",
-        typeCode: "hitpay:qr",
+        bankName: "BPI",
+        bankAccount: "009876543210",
         reference: "HTTP-2",
         notes: "Second payout",
       }),
@@ -334,6 +340,8 @@ async function checkHttp() {
     const created = await posted.json();
     assert.equal(posted.status, 201);
     assert.equal(created.amountCents, 5_000);
+    assert.equal(created.bankName, "BPI");
+    assert.equal(created.bankAccount, "009876543210");
 
     const filtered = await fetch(`${base}/api/admin/finance?types=${encodeURIComponent("hitpay:qr,paynamics:creditcard")}`, {
       headers: { Cookie: cookie },

@@ -311,7 +311,7 @@ function loadCharges(db) {
 
 function loadRemittanceRows(db) {
   return db.prepare(`
-    SELECT id, remitted_on, amount_cents, currency, type_code, reference, notes, created_at
+    SELECT id, remitted_on, amount_cents, currency, type_code, bank_name, bank_account, reference, notes, created_at
     FROM remittances
     ORDER BY remitted_on DESC, id DESC
   `).all();
@@ -329,20 +329,21 @@ function blankRow(option, currency) {
     grossCents: 0,
     feeCents: 0,
     netCents: 0,
-    remittedCents: 0,
-    balanceCents: 0,
     inTotals: option.group !== "recorded",
   };
 }
 
 function presentRemittance(row, options) {
+  const typeCode = row.type_code || "";
   return {
     id: row.id,
     remittedOn: row.remitted_on,
     amountCents: row.amount_cents,
     currency: row.currency,
-    typeCode: row.type_code,
-    typeLabel: options.get(row.type_code)?.label || row.type_code,
+    bankName: row.bank_name || "",
+    bankAccount: row.bank_account || "",
+    typeCode,
+    typeLabel: typeCode ? (options.get(typeCode)?.label || typeCode) : "",
     reference: row.reference || "",
     notes: row.notes || "",
     createdAt: row.created_at,
@@ -412,10 +413,7 @@ export function financeReport(db, query = {}) {
   const visibleRemittances = [];
   for (const remittance of remittanceRows) {
     if (!inRange(remittance.remitted_on, from, to)) continue;
-    if (selected.size && !selected.has(remittance.type_code)) continue;
     visibleRemittances.push(remittance);
-    const row = bucketFor(remittance.type_code, currencyOf(remittance.currency));
-    row.remittedCents += Math.max(0, Math.round(Number(remittance.amount_cents) || 0));
   }
 
   if (selected.size) {
@@ -426,10 +424,7 @@ export function financeReport(db, query = {}) {
   }
 
   const rows = [...buckets.values()];
-  for (const row of rows) {
-    row.inTotals = recordedOnly || row.group !== "recorded";
-    row.balanceCents = row.netCents - row.remittedCents;
-  }
+  for (const row of rows) row.inTotals = recordedOnly || row.group !== "recorded";
   rows.sort((left, right) => {
     if (left.currency !== right.currency) return left.currency.localeCompare(right.currency);
     return compareOptions(sortByCode.get(left.code) || left, sortByCode.get(right.code) || right);
@@ -452,13 +447,28 @@ export function financeReport(db, query = {}) {
       current.grossCents += row.grossCents;
       current.feeCents += row.feeCents;
       current.netCents += row.netCents;
-      current.remittedCents += row.remittedCents;
       current.count += row.count;
     } else {
       current.recordedNetCents += row.netCents;
     }
     current.rows.push(row);
     currencies.set(row.currency, current);
+  }
+  for (const remittance of visibleRemittances) {
+    const currency = currencyOf(remittance.currency);
+    const current = currencies.get(currency) || {
+      currency,
+      grossCents: 0,
+      feeCents: 0,
+      netCents: 0,
+      remittedCents: 0,
+      balanceCents: 0,
+      count: 0,
+      recordedNetCents: 0,
+      rows: [],
+    };
+    current.remittedCents += Math.max(0, Math.round(Number(remittance.amount_cents) || 0));
+    currencies.set(currency, current);
   }
   let currencyList = [...currencies.values()];
   for (const currency of currencyList) currency.balanceCents = currency.netCents - currency.remittedCents;
@@ -514,38 +524,42 @@ export function createRemittance(db, input = {}, adminUserId = null) {
   if (!amountCents) return fail("Enter a remitted amount.");
   const currency = String(input.currency || "PHP").trim().toUpperCase();
   if (currency !== "PHP" && currency !== "USD") return fail("Currency must be pesos or US dollars.");
-  const typeCode = String(input.typeCode || "").trim();
-  if (!TYPE_CODE.test(typeCode)) return fail("Choose a payment type.");
-  const options = optionMapFor(loadCharges(db), loadRemittanceRows(db));
-  if (!options.has(typeCode)) return fail("Choose a payment type.");
+  const bankName = cleanText(input.bankName, 80, "Bank name");
+  if (bankName.error) return bankName;
+  if (!bankName.value) return fail("Enter the bank name.");
+  const bankAccount = cleanText(input.bankAccount, 40, "Bank account");
+  if (bankAccount.error) return bankAccount;
+  if (!bankAccount.value) return fail("Enter the bank account.");
   const reference = cleanText(input.reference, 120, "Reference");
   if (reference.error) return reference;
   const notes = cleanText(input.notes, 400, "Notes");
   if (notes.error) return notes;
   const result = db.prepare(`
-    INSERT INTO remittances (remitted_on, amount_cents, currency, type_code, reference, notes, admin_user_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO remittances (
+      remitted_on, amount_cents, currency, type_code, bank_name, bank_account, reference, notes, admin_user_id
+    ) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)
   `).run(
     remittedOn,
     amountCents,
     currency,
-    typeCode,
+    bankName.value,
+    bankAccount.value,
     reference.value || null,
     notes.value || null,
     adminUserId || null,
   );
   const saved = db.prepare(`
-    SELECT id, remitted_on, amount_cents, currency, type_code, reference, notes, created_at
+    SELECT id, remitted_on, amount_cents, currency, type_code, bank_name, bank_account, reference, notes, created_at
     FROM remittances WHERE id = ?
   `).get(result.lastInsertRowid);
-  return { remittance: presentRemittance(saved, options) };
+  return { remittance: presentRemittance(saved, optionMapFor(loadCharges(db), [])) };
 }
 
 export function deleteRemittance(db, rawId) {
   const id = Number(rawId);
   if (!Number.isInteger(id) || id <= 0) return fail("Remittance not found", 404);
   const saved = db.prepare(`
-    SELECT id, remitted_on, amount_cents, currency, type_code, reference, notes, created_at
+    SELECT id, remitted_on, amount_cents, currency, type_code, bank_name, bank_account, reference, notes, created_at
     FROM remittances WHERE id = ?
   `).get(id);
   if (!saved) return fail("Remittance not found", 404);

@@ -409,7 +409,9 @@ CREATE TABLE IF NOT EXISTS remittances (
   remitted_on TEXT NOT NULL,
   amount_cents INTEGER NOT NULL,
   currency TEXT NOT NULL,
-  type_code TEXT NOT NULL,
+  type_code TEXT NOT NULL DEFAULT '',
+  bank_name TEXT NOT NULL DEFAULT '',
+  bank_account TEXT NOT NULL DEFAULT '',
   reference TEXT,
   notes TEXT,
   admin_user_id INTEGER,
@@ -718,6 +720,17 @@ function migrate(db) {
   for (const table of ["upay_payments", "hitpay_payments", "paynamics_payments"]) {
     const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name));
     if (columns.size && !columns.has("fee_cents")) db.exec(`ALTER TABLE ${table} ADD COLUMN fee_cents INTEGER NOT NULL DEFAULT 0`);
+  }
+  const remittanceColumns = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remittances'").get()
+      ? db.prepare("PRAGMA table_info(remittances)").all().map((column) => column.name)
+      : [],
+  );
+  if (remittanceColumns.size && !remittanceColumns.has("bank_name")) {
+    db.exec("ALTER TABLE remittances ADD COLUMN bank_name TEXT NOT NULL DEFAULT ''");
+  }
+  if (remittanceColumns.size && !remittanceColumns.has("bank_account")) {
+    db.exec("ALTER TABLE remittances ADD COLUMN bank_account TEXT NOT NULL DEFAULT ''");
   }
   migrateHitpayCardChannel(db);
   migrateFirstMoverExtension(db);

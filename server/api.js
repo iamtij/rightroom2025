@@ -1205,7 +1205,7 @@ export function createApi() {
       res.status(result.status || 400).json({ error: result.error });
       return;
     }
-    writeAudit(db(), req.admin.id, "finance.remittance", result.remittance.typeCode, result.remittance.amountCents);
+    writeAudit(db(), req.admin.id, "finance.remittance", result.remittance.bankName, result.remittance.amountCents);
     res.status(201).json(result.remittance);
   });
 
@@ -1215,7 +1215,7 @@ export function createApi() {
       res.status(result.status || 400).json({ error: result.error });
       return;
     }
-    writeAudit(db(), req.admin.id, "finance.remittance.delete", result.remittance.typeCode, result.remittance.amountCents);
+    writeAudit(db(), req.admin.id, "finance.remittance.delete", result.remittance.bankName, result.remittance.amountCents);
     res.json({ ok: true });
   });
 
