@@ -1,5 +1,6 @@
 import { philippineMobile, semaphoreMobile, sendEmail, sendSms, sendSmsBulk } from "./providers.js";
 import { renderPlainEmail } from "./templates.js";
+import { manilaParts } from "./time.js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PLACEHOLDER_RE = /\{\{\s*[a-z_]+\s*\}\}/i;
@@ -74,8 +75,25 @@ function recipientValues(person) {
 export const AUDIENCE_TAGS = {
   firstMoverPaid: { slug: "first-mover-paid", label: "First Mover - Paid", color: "#0E7A4A" },
   firstMoverInstallment: { slug: "first-mover-installment", label: "First Mover - Installment", color: "#D0202E" },
+  installmentLate: { slug: "installment-late", label: "Installment - Late", color: "#8F1420" },
   notRegistered: { slug: "not-registered", label: "Not Registered", color: "#5C5C63" },
 };
+
+/** Confirmed installment with a recorded payment and an unpaid installment due before today. Due today is still current. */
+export function installmentIsLate(registration, today = manilaParts().date) {
+  if (!registration || registration.status !== "confirmed") return false;
+  if (registration.payment_plan !== "installment") return false;
+  if (registration.fully_paid_at || registration.balance_cents === 0) return false;
+  const installments = registration.installments || [];
+  const hasPayment = installments.some((item) => item.status === "paid" || (item.amount_paid_cents || 0) > 0);
+  if (!hasPayment) return false;
+  return installments.some((item) =>
+    item.status === "due"
+    && (item.amount_paid_cents || 0) < item.amount_cents
+    && item.due_on
+    && item.due_on < today
+  );
+}
 
 const MANAGED_TAG_SLUGS = new Set(Object.values(AUDIENCE_TAGS).map((tag) => tag.slug));
 
@@ -202,6 +220,7 @@ export function syncRegistrationAudienceTags(db, registrationId) {
 
   const paidId = tags.firstMoverPaid.id;
   const installmentId = tags.firstMoverInstallment.id;
+  const lateId = tags.installmentLate.id;
   const memberId = memberIdForEmail(db, registration.email);
   const clearFirstMover = () => {
     clearRegistrationTag(db, registration.id, paidId);
@@ -232,23 +251,43 @@ export function syncRegistrationAudienceTags(db, registrationId) {
     clearFirstMover();
   }
 
-  if (memberId) syncMemberNotRegisteredTag(db, memberId);
+  const full = registration.installments
+    ? registration
+    : {
+      ...registration,
+      installments: db.prepare("SELECT status, due_on, amount_cents, amount_paid_cents FROM registration_installments WHERE registration_id = ?").all(registration.id),
+    };
+  if (installmentIsLate(full)) assignRegistrationTag(db, registration.id, lateId);
+  else clearRegistrationTag(db, registration.id, lateId);
+  if (memberId) {
+    const stillLate = db.prepare(`
+      SELECT 1
+      FROM registrations r
+      INNER JOIN registration_tag_assignments a ON a.registration_id = r.id AND a.tag_id = ?
+      WHERE lower(r.email) = lower(?) AND r.status = 'confirmed'
+      LIMIT 1
+    `).get(lateId, registration.email);
+    if (stillLate) assignMemberTag(db, memberId, lateId);
+    else clearMemberTag(db, memberId, lateId);
+    syncMemberNotRegisteredTag(db, memberId);
+  }
 }
 
 export function syncAudienceTags(db) {
   const tags = ensureAudienceTags(db);
   const paidId = tags.firstMoverPaid.id;
   const installmentId = tags.firstMoverInstallment.id;
+  const lateId = tags.installmentLate.id;
   const notRegisteredId = tags.notRegistered.id;
 
-  db.prepare("DELETE FROM registration_tag_assignments WHERE tag_id IN (?, ?)").run(paidId, installmentId);
-  db.prepare("DELETE FROM member_tag_assignments WHERE tag_id IN (?, ?, ?)").run(paidId, installmentId, notRegisteredId);
+  db.prepare("DELETE FROM registration_tag_assignments WHERE tag_id IN (?, ?, ?)").run(paidId, installmentId, lateId);
+  db.prepare("DELETE FROM member_tag_assignments WHERE tag_id IN (?, ?, ?, ?)").run(paidId, installmentId, lateId, notRegisteredId);
 
   const firstMovers = db.prepare(`
     SELECT r.id
     FROM registrations r
     JOIN ticket_products p ON p.id = r.product_id
-    WHERE p.code = 'first_mover' AND r.status = 'confirmed'
+    WHERE r.status = 'confirmed' AND (p.code = 'first_mover' OR r.payment_plan = 'installment')
   `).all();
   for (const row of firstMovers) syncRegistrationAudienceTags(db, row.id);
 
@@ -259,6 +298,7 @@ export function syncAudienceTags(db) {
     tags,
     firstMoverPaid: db.prepare("SELECT COUNT(*) AS count FROM registration_tag_assignments WHERE tag_id = ?").get(paidId).count,
     firstMoverInstallment: db.prepare("SELECT COUNT(*) AS count FROM registration_tag_assignments WHERE tag_id = ?").get(installmentId).count,
+    installmentLate: db.prepare("SELECT COUNT(*) AS count FROM registration_tag_assignments WHERE tag_id = ?").get(lateId).count,
     notRegistered: db.prepare("SELECT COUNT(*) AS count FROM member_tag_assignments WHERE tag_id = ?").get(notRegisteredId).count,
   };
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { openDatabase } from "./db.js";
 import {
   createBlast,
+  deleteMessageTag,
   drainBlast,
   getBlastReport,
   listMessageGroups,
@@ -12,6 +13,7 @@ import {
   setMemberTags,
   setRegistrationTags,
   upsertMessageTag,
+  installmentIsLate,
   syncAudienceTags,
   syncMemberNotRegisteredTag,
   syncRegistrationAudienceTags,
@@ -20,7 +22,7 @@ import {
   AUDIENCE_TAGS,
   _testHelpers,
 } from "./messaging.js";
-import { createRegistration, recordPayment } from "./registrations.js";
+import { cancelRegistration, createRegistration, recordPayment } from "./registrations.js";
 import { saveMember } from "./members.js";
 import { SEMAPHORE_BULK_MAX_NUMBERS, readSemaphoreSend, semaphoreMobile, sendSms, sendSmsBulk } from "./providers.js";
 import { outboundEmailSuppressed, outboundSmsSuppressed } from "./staging-safe.js";
@@ -251,5 +253,119 @@ recordPayment(db, { registrationId: paidReg.id, amountCents: paidReg.amount_due_
 syncRegistrationAudienceTags(db, paidReg.id);
 assert.ok(tagsForRegistration(db, paidReg.id).some((tag) => tag.slug === AUDIENCE_TAGS.firstMoverPaid.slug));
 assert.equal(tagsForRegistration(db, paidReg.id).some((tag) => tag.slug === AUDIENCE_TAGS.firstMoverInstallment.slug), false);
+assert.equal(tagsForRegistration(db, paidReg.id).some((tag) => tag.slug === AUDIENCE_TAGS.installmentLate.slug), false);
+
+function shiftOpenInstallments(registrationId, dueOn) {
+  db.prepare("UPDATE registration_installments SET due_on = ? WHERE registration_id = ? AND status = 'due'").run(dueOn, registrationId);
+}
+
+function hasLateTag(registrationId) {
+  return tagsForRegistration(db, registrationId).some((tag) => tag.slug === AUDIENCE_TAGS.installmentLate.slug);
+}
+
+const lateReg = createRegistration(db, {
+  productCode: "first_mover",
+  paymentPlan: "installment",
+  fullName: "Late First",
+  email: "first-late@example.com",
+  mobile: "09170000114",
+  registeredOn: "2026-11-01",
+});
+saveMember(db, {
+  fullName: "Late First",
+  email: "first-late@example.com",
+  mobile: "09170000114",
+  chapter: "Test",
+  regStatus: "updated",
+  registeredAt: "2026-11-01",
+});
+recordPayment(db, { registrationId: lateReg.id, amountCents: 100_000, method: "manual" });
+shiftOpenInstallments(lateReg.id, "2000-01-01");
+syncRegistrationAudienceTags(db, lateReg.id);
+assert.equal(hasLateTag(lateReg.id), true);
+assert.ok(tagsForRegistration(db, lateReg.id).some((tag) => tag.slug === AUDIENCE_TAGS.firstMoverInstallment.slug));
+const lateMember = db.prepare("SELECT id FROM members WHERE email = ?").get("first-late@example.com");
+assert.ok(tagsForMember(db, lateMember.id).some((tag) => tag.slug === AUDIENCE_TAGS.installmentLate.slug));
+
+const currentReg = createRegistration(db, {
+  productCode: "first_mover",
+  paymentPlan: "installment",
+  fullName: "Current First",
+  email: "first-current@example.com",
+  mobile: "09170000115",
+  registeredOn: "2026-11-01",
+});
+saveMember(db, {
+  fullName: "Current First",
+  email: "first-current@example.com",
+  mobile: "09170000115",
+  chapter: "Test",
+  regStatus: "updated",
+  registeredAt: "2026-11-01",
+});
+recordPayment(db, { registrationId: currentReg.id, amountCents: 100_000, method: "manual" });
+shiftOpenInstallments(currentReg.id, "2099-01-15");
+syncRegistrationAudienceTags(db, currentReg.id);
+assert.equal(hasLateTag(currentReg.id), false);
+assert.ok(tagsForRegistration(db, currentReg.id).some((tag) => tag.slug === AUDIENCE_TAGS.firstMoverInstallment.slug));
+const currentMember = db.prepare("SELECT id FROM members WHERE email = ?").get("first-current@example.com");
+assert.equal(tagsForMember(db, currentMember.id).some((tag) => tag.slug === AUDIENCE_TAGS.installmentLate.slug), false);
+
+const dueTodayReg = createRegistration(db, {
+  productCode: "first_mover",
+  paymentPlan: "installment",
+  fullName: "Due Today First",
+  email: "first-due-today@example.com",
+  mobile: "09170000116",
+  registeredOn: "2026-11-01",
+});
+recordPayment(db, { registrationId: dueTodayReg.id, amountCents: 100_000, method: "manual" });
+shiftOpenInstallments(dueTodayReg.id, "2026-12-16");
+const dueToday = db.prepare("SELECT r.*, p.code AS product_code FROM registrations r JOIN ticket_products p ON p.id = r.product_id WHERE r.id = ?").get(dueTodayReg.id);
+dueToday.installments = db.prepare("SELECT * FROM registration_installments WHERE registration_id = ?").all(dueTodayReg.id);
+dueToday.balance_cents = 1;
+assert.equal(installmentIsLate(dueToday, "2026-12-16"), false);
+assert.equal(installmentIsLate(dueToday, "2026-12-17"), true);
+
+db.prepare(`
+  UPDATE registration_installments
+  SET amount_paid_cents = 50_000
+  WHERE registration_id = ? AND status = 'due' AND due_on = '2000-01-01'
+`).run(lateReg.id);
+syncRegistrationAudienceTags(db, lateReg.id);
+assert.equal(hasLateTag(lateReg.id), true);
+
+shiftOpenInstallments(lateReg.id, "2099-06-15");
+syncRegistrationAudienceTags(db, lateReg.id);
+assert.equal(hasLateTag(lateReg.id), false);
+assert.equal(tagsForMember(db, lateMember.id).some((tag) => tag.slug === AUDIENCE_TAGS.installmentLate.slug), false);
+
+shiftOpenInstallments(currentReg.id, "2000-12-15");
+syncRegistrationAudienceTags(db, currentReg.id);
+cancelRegistration(db, currentReg.id);
+syncRegistrationAudienceTags(db, currentReg.id);
+assert.equal(hasLateTag(currentReg.id), false);
+
+const fullReg = createRegistration(db, {
+  productCode: "first_mover",
+  paymentPlan: "full",
+  fullName: "Full Unpaid",
+  email: "first-full-unpaid@example.com",
+  mobile: "09170000117",
+  registeredOn: "2000-01-01",
+});
+syncRegistrationAudienceTags(db, fullReg.id);
+assert.equal(hasLateTag(fullReg.id), false);
+
+shiftOpenInstallments(installmentReg.id, "2099-01-15");
+shiftOpenInstallments(dueTodayReg.id, "2099-01-15");
+shiftOpenInstallments(lateReg.id, "2000-01-01");
+const synced = syncAudienceTags(db);
+assert.equal(synced.installmentLate, 1);
+const lateTag = listMessageTags(db).find((tag) => tag.slug === AUDIENCE_TAGS.installmentLate.slug);
+const latePreview = previewAudience(db, { channel: "email", sources: "registrations", tagIds: [lateTag.id] });
+assert.equal(latePreview.eligible, 1);
+assert.equal(latePreview.sample[0].fullName, "Late First");
+assert.equal(deleteMessageTag(db, lateTag.id).error, "That tag is managed by payment status");
 
 console.log("verify-messaging: ok");

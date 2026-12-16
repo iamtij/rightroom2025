@@ -161,6 +161,7 @@ type Registration = {
   totalCents: number;
   balanceCents: number;
   planStatus: string;
+  late?: boolean;
   qrReady: boolean;
   payments: Payment[];
   transactions?: LedgerTransaction[];
@@ -1007,6 +1008,7 @@ function registrationListStatus(row: Registration) {
   if (row.status === "cancelled") return "cancelled";
   if (row.balanceCents === 0) return "fully_paid";
   if (!row.paidAt) return "pending";
+  if (row.late) return "late";
   return "active";
 }
 
@@ -1015,6 +1017,7 @@ function registrationStatusLabel(row: Registration) {
   if (status === "fully_paid") return "Fully paid";
   if (status === "cancelled") return "Cancelled";
   if (status === "pending") return "Pending";
+  if (status === "late") return "Late";
   return "Active";
 }
 
@@ -1359,6 +1362,7 @@ function Registrations({
             <option value="">All</option>
             <option value="pending">Pending</option>
             <option value="active">Active</option>
+            <option value="late">Late</option>
             <option value="fully_paid">Fully paid</option>
             <option value="cancelled">Cancelled</option>
           </select>
