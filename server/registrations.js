@@ -618,6 +618,65 @@ export function recordPayInFullFromGateway(db, input) {
   return current;
 }
 
+function paymentError(message, status = 400) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+/** Bank-transfer details shared by the opening payment and later manual payments. */
+export function bankPaymentDetails(input, today = "") {
+  const bankReference = String(input?.bankReference || "").trim();
+  const paidOn = String(input?.paidOn || "").trim() || today;
+  const rawNotes = String(input?.notes || "").trim();
+  const amountReceivedRaw = input?.amountReceivedCents;
+  const amountReceivedCents = amountReceivedRaw === "" || amountReceivedRaw == null
+    ? null
+    : Number(amountReceivedRaw);
+  if (amountReceivedCents != null && (!Number.isFinite(amountReceivedCents) || amountReceivedCents < 0)) {
+    return { error: "Amount received must be a valid number.", status: 400 };
+  }
+  const noteParts = [];
+  if (paidOn) noteParts.push(`Paid on ${paidOn}`);
+  if (amountReceivedCents != null) {
+    noteParts.push(`Amount received: ${(amountReceivedCents / 100).toLocaleString("en-PH", { maximumFractionDigits: 2 })}`);
+  }
+  if (rawNotes) noteParts.push(rawNotes);
+  return {
+    bankReference,
+    paidOn,
+    amountReceivedCents,
+    rawNotes,
+    notes: noteParts.join(". "),
+    sendEmail: input?.sendEmail !== false,
+  };
+}
+
+/** Record the next due installment from a bank deposit, the same way as the opening payment. */
+export function recordManualBankPayment(db, registration, input, adminUserId) {
+  if (!registration || registration.status !== "confirmed") {
+    throw paymentError("Registration is not payable");
+  }
+  const details = bankPaymentDetails(input, manilaParts().date);
+  if (details.error) throw paymentError(details.error, details.status || 400);
+  if (!details.bankReference) throw paymentError("Bank reference is required.");
+  const taken = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(details.bankReference);
+  if (taken) throw paymentError("That bank reference is already recorded.", 409);
+  const due = registration.installments.find((item) => item.status === "due");
+  const payAmount = due ? due.amount_cents - due.amount_paid_cents : 0;
+  if (!due || payAmount <= 0) throw paymentError("Nothing is due");
+  return recordPayment(db, {
+    registrationId: registration.id,
+    installmentId: due.id,
+    amountCents: payAmount,
+    method: "bank",
+    externalReference: details.bankReference,
+    notes: details.notes || null,
+    adminUserId,
+    notify: details.sendEmail,
+  });
+}
+
 export function recordPayment(db, input) {
   const run = db.transaction(() => {
     const registration = getRegistration(db, input.registrationId);

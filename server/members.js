@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from "crypto";
 import { goldOnRegular, memberGoldOffer, pricePlan, resolveGoldReward, syncMemberRewards } from "./gold-club.js";
 import { buildComparison, discountBaseCents, goldRateLabel, normalizeTrainingRole, trainingApplies, trainingOffer, usesRegularDiscount } from "./training-director.js";
 import { priceCoupon } from "./coupons.js";
-import { cancelRegistration, createRegistration, findRegistrationByContact, recordPayment, registrationHasRecordedPayment } from "./registrations.js";
+import { bankPaymentDetails, cancelRegistration, createRegistration, findRegistrationByContact, recordPayment, registrationHasRecordedPayment } from "./registrations.js";
 import { formatLongDate, manilaParts } from "./time.js";
 
 const STATUSES = new Set(["updated", "delayed", "cancelled"]);
@@ -553,17 +553,10 @@ export function registerMemberByAdmin(db, memberId, input, adminUserId) {
   const quote = quoteMemberPlan(db, row, productCode, paymentPlan, today, januaryStart ? "jan15" : null);
   if (quote.error) return { error: quote.error, status: quote.status || 400 };
 
-  const bankReference = String(input.bankReference || "").trim();
-  const paidOn = String(input.paidOn || "").trim() || today;
-  const notes = String(input.notes || "").trim();
-  const amountReceivedRaw = input.amountReceivedCents;
-  const amountReceivedCents = amountReceivedRaw === "" || amountReceivedRaw == null
-    ? null
-    : Number(amountReceivedRaw);
-  if (amountReceivedCents != null && (!Number.isFinite(amountReceivedCents) || amountReceivedCents < 0)) {
-    return { error: "Amount received must be a valid number.", status: 400 };
-  }
-  const sendEmail = input.sendEmail !== false;
+  const details = bankPaymentDetails(input, today);
+  if (details.error) return details;
+  const { bankReference, paidOn, amountReceivedCents, rawNotes: notes, sendEmail } = details;
+  const paymentNotes = details.notes;
 
   if (quote.dueTodayCents > 0 && !bankReference) {
     return { error: "Bank reference is required.", status: 400 };
@@ -611,13 +604,6 @@ export function registerMemberByAdmin(db, memberId, input, adminUserId) {
   }
 
   const payAmount = due.amount_cents - due.amount_paid_cents;
-  const noteParts = [];
-  if (paidOn) noteParts.push(`Paid on ${paidOn}`);
-  if (amountReceivedCents != null) {
-    noteParts.push(`Amount received: ${(amountReceivedCents / 100).toLocaleString("en-PH", { maximumFractionDigits: 2 })}`);
-  }
-  if (notes) noteParts.push(notes);
-  const paymentNotes = noteParts.join(". ");
 
   try {
     registration = recordPayment(db, {

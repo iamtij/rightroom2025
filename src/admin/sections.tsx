@@ -199,6 +199,10 @@ function titleCase(value: string) {
   return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+function pesoInput(cents: number) {
+  return (cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2, useGrouping: false });
+}
+
 function formatDateTime(value?: string | null) {
   if (!value) return "";
   const raw = String(value).trim();
@@ -1031,6 +1035,155 @@ function planPlace(row: Registration) {
   return `${paidCount} of ${total} payments are recorded. ${money(row.balanceCents, row.currency)} is still left.`;
 }
 
+const emptyBankPayment = {
+  bankReference: "",
+  paidOn: "",
+  amountReceived: "",
+  notes: "",
+  sendEmail: true,
+};
+
+function BankPaymentDialog({
+  row,
+  onClose,
+  onSaved,
+}: {
+  row: Registration | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState(emptyBankPayment);
+  const due = row?.payments.find((item) => item.status === "due") || null;
+  const remaining = due ? due.amountCents - (due.amountPaidCents || 0) : 0;
+  const step = row && due ? row.payments.indexOf(due) + 1 : 0;
+
+  useEffect(() => {
+    if (!row || !due) {
+      setConfirm(false);
+      setBusy(false);
+      setError("");
+      setDraft(emptyBankPayment);
+      return;
+    }
+    setConfirm(false);
+    setBusy(false);
+    setError("");
+    setDraft({
+      bankReference: "",
+      paidOn: manilaToday(),
+      amountReceived: pesoInput(remaining),
+      notes: "",
+      sendEmail: true,
+    });
+  }, [row?.reference, due?.label, remaining]);
+
+  if (!row || !due || remaining <= 0) return null;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!row || !confirm) return;
+    setBusy(true);
+    setError("");
+    try {
+      const amountText = draft.amountReceived.trim();
+      const amountReceivedCents = amountText === "" ? null : Math.round(Number(amountText) * 100);
+      if (amountText !== "" && (!Number.isFinite(amountReceivedCents) || (amountReceivedCents ?? 0) < 0)) {
+        throw new Error("Amount received must be a valid number.");
+      }
+      await api(`/api/admin/registrations/${row.reference}/payments`, {
+        method: "POST",
+        body: JSON.stringify({
+          bankReference: draft.bankReference.trim(),
+          paidOn: draft.paidOn,
+          amountReceivedCents,
+          notes: draft.notes.trim(),
+          sendEmail: draft.sendEmail,
+        }),
+      });
+      onSaved();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Could not record the payment");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#141416]/45 px-4" role="dialog" aria-modal="true" aria-labelledby="bank-payment-title">
+      <form className="max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[16px] border border-[#E4E1DC] bg-[#FDFCFA] p-5 shadow-[0_18px_50px_rgba(20,20,22,0.18)]" onSubmit={submit}>
+        <p className="m-0 text-xs font-bold tracking-[0.16em] text-[#A8131F] uppercase">IBMC 2027 · Bank payment</p>
+        <h2 id="bank-payment-title" className="m-0 mt-2 font-archivo text-[26px] leading-tight font-extrabold">Record a bank payment?</h2>
+        <p className="m-0 mt-2 text-sm leading-normal text-[#5C5C63]">
+          Records payment {step} of {row.payments.length} for {row.attendee.fullName}, the same way as the opening bank payment.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Field label="Bank reference">
+            <input
+              className={field}
+              required
+              value={draft.bankReference}
+              onChange={(event) => setDraft({ ...draft, bankReference: event.target.value })}
+              placeholder="Deposit / transfer reference"
+            />
+          </Field>
+          <Field label="Date paid">
+            <input className={field} type="date" value={draft.paidOn} onChange={(event) => setDraft({ ...draft, paidOn: event.target.value })} />
+          </Field>
+          <Field label="Amount received">
+            <input
+              className={field}
+              inputMode="decimal"
+              value={draft.amountReceived}
+              onChange={(event) => setDraft({ ...draft, amountReceived: event.target.value })}
+              placeholder={pesoInput(remaining)}
+            />
+          </Field>
+          <Field label="Notes">
+            <input
+              className={field}
+              value={draft.notes}
+              onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
+              placeholder="Optional bank details"
+            />
+          </Field>
+        </div>
+        <div className="mt-3 rounded-[12px] border border-[#E4E1DC] bg-white px-3 py-3 text-sm text-[#3A3A40]">
+          <p className="m-0 font-semibold">{row.reference} · {row.tierName}</p>
+          <p className="m-0 mt-1">
+            Payment {step} of {row.payments.length} · {due.label} · {money(remaining, row.currency)}
+          </p>
+          <p className="m-0 mt-1 text-[13px] text-[#5C5C63]">
+            {row.balanceCents - remaining > 0
+              ? `${money(row.balanceCents - remaining, row.currency)} remains on the plan.`
+              : "The ticket is paid in full with this payment."}
+          </p>
+          <p className="m-0 mt-1 text-[13px] text-[#5C5C63]">
+            Settlement uses the schedule amount above. Amount received is kept in the payment notes for audit.
+          </p>
+        </div>
+        <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" className="h-5 w-5 accent-[#D0202E]" checked={draft.sendEmail} onChange={(event) => setDraft({ ...draft, sendEmail: event.target.checked })} />
+          Send payment confirmation / entry pass email
+        </label>
+        <label className="mt-3 flex items-start gap-2 text-sm font-semibold">
+          <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#D0202E]" checked={confirm} onChange={(event) => setConfirm(event.target.checked)} />
+          <span>I confirmed this bank payment and want to record it now.</span>
+        </label>
+        {error ? <p className="m-0 mt-3 text-sm text-[#A8131F]">{error}</p> : null}
+        <div className="mt-5 flex flex-wrap gap-2">
+          <button type="submit" className={buttonClass} disabled={busy || !confirm}>
+            {busy ? "Recording…" : "Record bank payment"}
+          </button>
+          <button type="button" className={ghostButton} disabled={busy} onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function RegistrationView({
   row,
   editing,
@@ -1043,6 +1196,7 @@ function RegistrationView({
   onClose,
   onCancel,
   onError,
+  onPaymentRecorded,
 }: {
   row: Registration;
   editing: boolean;
@@ -1055,10 +1209,14 @@ function RegistrationView({
   onClose: () => void;
   onCancel: () => void;
   onError: (message: string) => void;
+  onPaymentRecorded: () => void | Promise<unknown>;
 }) {
   const [tags, setTags] = useState<MessageTag[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [savingTags, setSavingTags] = useState(false);
+  const [addingPayment, setAddingPayment] = useState(false);
+  const duePayment = row.payments.find((item) => item.status === "due");
+  const canAddPayment = row.status !== "cancelled" && Boolean(duePayment);
 
   useEffect(() => {
     Promise.all([
@@ -1156,7 +1314,10 @@ function RegistrationView({
         {savingTags ? <p className="m-0 text-[13px] text-[#5C5C63]">Saving tags…</p> : null}
       </div>
       <div className="flex flex-col gap-2">
-        <h3 className="m-0 text-[15px] font-bold">Payment plan</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0 text-[15px] font-bold">Payment plan</h3>
+          {canAddPayment ? <button type="button" className={buttonClass} onClick={() => setAddingPayment(true)}>Add bank payment</button> : null}
+        </div>
         <p className="m-0 text-sm text-[#5C5C63]">{row.plan === "installment" ? "Installment" : "Paid in full"} · {money(row.totalCents, row.currency)} total · {money(row.totalCents - row.balanceCents, row.currency)} paid</p>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
@@ -1207,6 +1368,14 @@ function RegistrationView({
         {editing ? null : <button type="button" className={buttonClass} onClick={onEdit}>Edit</button>}
         {row.status !== "cancelled" ? <button type="button" className="rounded-full border border-[#D0202E] px-4 py-2.5 text-sm font-bold text-[#A8131F]" onClick={onCancel}>Cancel registration</button> : null}
       </div>
+      <BankPaymentDialog
+        row={addingPayment ? row : null}
+        onClose={() => setAddingPayment(false)}
+        onSaved={() => {
+          setAddingPayment(false);
+          Promise.resolve(onPaymentRecorded()).catch((error) => onError(error instanceof Error ? error.message : "Could not refresh the registration"));
+        }}
+      />
     </section>
   );
 }
@@ -1391,7 +1560,7 @@ function Registrations({
           </div>
         </form>
       ) : null}
-      {viewing ? <RegistrationView row={viewing} editing={editingDetails} draft={draft} setDraft={setDraft} chapters={chapters} onSave={save} onEdit={() => setEditingDetails(true)} onCloseEdit={() => setEditingDetails(false)} onClose={() => { setViewing(null); setEditingDetails(false); }} onCancel={() => setCancelTarget({ reference: viewing.reference, name: viewing.attendee.fullName })} onError={onError} /> : null}
+      {viewing ? <RegistrationView row={viewing} editing={editingDetails} draft={draft} setDraft={setDraft} chapters={chapters} onSave={save} onEdit={() => setEditingDetails(true)} onCloseEdit={() => setEditingDetails(false)} onClose={() => { setViewing(null); setEditingDetails(false); }} onCancel={() => setCancelTarget({ reference: viewing.reference, name: viewing.attendee.fullName })} onError={onError} onPaymentRecorded={load} /> : null}
       <DataTable columns={["Date / time", "Name", "Email", "Mobile", "Reference", "Ticket", "Paid", "Left", "Paid at", "Status", ""]} empty={empty}>
         {visible.map((row) => (
           <tr key={row.reference}>

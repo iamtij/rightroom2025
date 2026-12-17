@@ -8,7 +8,7 @@ import {
   stagingTestRegistrationAllowed,
 } from "./staging-early-payments.js";
 import { beginMfaSetup, clearSessionCookie, cookieValue, createAdmin, listAdmins, readMfaSetup, readSession, revokeSession, seedAdmin, sessionCookie, signSession, verifyPassword, verifyTotp } from "./auth.js";
-import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, payInFullEligible, recordPayment, resumeTokenMatches, scheduleNoteFromInstallments, updateBadge, updateRegistration } from "./registrations.js";
+import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, payInFullEligible, recordManualBankPayment, recordPayment, resumeTokenMatches, scheduleNoteFromInstallments, updateBadge, updateRegistration } from "./registrations.js";
 import { buildRegistrationsCsv, registrationsCsvFilename } from "./registration-csv.js";
 import { assignFirstPaymentHold, expireRegistrationHold, firstPaymentHoldEnabled, HOLD_EXPIRED_MESSAGE } from "./payment-hold.js";
 import { listFirstPaymentBackfillTargets } from "./backfill-payment-confirmations.js";
@@ -87,6 +87,7 @@ function channelLabel(value) {
     instapay: "InstaPay",
     paygate: "Other banks",
     "UB Online": "UnionBank Online",
+    bank: "Bank",
   };
   const key = String(value || "").trim();
   return labels[key] || key.replaceAll("_", " ");
@@ -312,6 +313,9 @@ function clientError(error, fallback) {
     "No installment is due",
     "Payment does not match",
     "Nothing is due",
+    "Bank reference is required.",
+    "Amount received must be a valid number.",
+    "That bank reference is already recorded.",
     "That coupon",
     "That email is already",
     "That mobile number is already",
@@ -1265,19 +1269,30 @@ export function createApi() {
       return;
     }
     const registration = getRegistration(db(), row.id);
-    const due = registration.installments.find((item) => item.status === "due");
-    if (!due) {
-      res.status(400).json({ error: "Nothing is due" });
-      return;
+    const body = req.body || {};
+    const manualBank = ["bankReference", "paidOn", "notes", "amountReceivedCents", "sendEmail"].some((key) => Object.prototype.hasOwnProperty.call(body, key));
+    try {
+      if (manualBank) {
+        const updated = recordManualBankPayment(db(), registration, body, req.admin.id);
+        res.json(present(updated, { transactions: registrationTransactions(db(), updated.id) }));
+        return;
+      }
+      const due = registration.installments.find((item) => item.status === "due");
+      if (!due) {
+        res.status(400).json({ error: "Nothing is due" });
+        return;
+      }
+      const updated = recordPayment(db(), {
+        registrationId: registration.id,
+        installmentId: due.id,
+        amountCents: due.amount_cents - due.amount_paid_cents,
+        method: "admin",
+        adminUserId: req.admin.id,
+      });
+      res.json(present(updated));
+    } catch (error) {
+      res.status(error.status || 400).json({ error: clientError(error, "Payment was not recorded") });
     }
-    const updated = recordPayment(db(), {
-      registrationId: registration.id,
-      installmentId: due.id,
-      amountCents: due.amount_cents - due.amount_paid_cents,
-      method: "admin",
-      adminUserId: req.admin.id,
-    });
-    res.json(present(updated));
   });
 
   router.post("/admin/registrations/:reference/comp", requireAdmin, (req, res) => {

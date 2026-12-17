@@ -13,6 +13,7 @@ const CHANNEL_LABELS = {
   "UB Online": "UnionBank Online",
   paynamics: "Paynamics",
   manual: "Manual",
+  bank: "Bank",
   admin: "Admin",
   comp: "Complimentary",
 };

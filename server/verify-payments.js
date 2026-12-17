@@ -883,6 +883,55 @@ try {
   const listed = await fetch(`${base}/api/admin/registrations`, { headers: { cookie } });
   assert.equal(listed.status, 200);
 
+  const bankDb = openDatabase(file);
+  const installment = createRegistration(bankDb, {
+    productCode: "first_mover",
+    paymentPlan: "installment",
+    fullName: "Bank Later",
+    email: "bank.later@example.com",
+    mobile: "09170003333",
+    registeredOn: "2026-12-01",
+    attendeeType: "guest",
+  });
+  const opening = installment.installments.find((item) => item.status === "due");
+  recordPayment(bankDb, {
+    registrationId: installment.id,
+    installmentId: opening.id,
+    amountCents: opening.amount_cents,
+    method: "bank",
+    externalReference: "UB-OPEN",
+    notify: false,
+  });
+  bankDb.close();
+  const missingBankRef = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ paidOn: "2026-12-15", notes: "No reference", sendEmail: false }),
+  });
+  assert.equal(missingBankRef.status, 400);
+  const bankPaid = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      bankReference: "UB-LATER",
+      paidOn: "2026-12-15",
+      amountReceivedCents: 200_000,
+      notes: "December deposit",
+      sendEmail: false,
+    }),
+  });
+  const bankPaidBody = await bankPaid.json();
+  assert.equal(bankPaid.status, 200);
+  assert.equal(bankPaidBody.payments.filter((item) => item.status === "paid").length, 2);
+  assert.equal(bankPaidBody.payments[1].amountCents, 200_000);
+  assert.equal(bankPaidBody.transactions.some((item) => item.reference === "UB-LATER" && item.channel === "Bank"), true);
+  const repeatedBank = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ bankReference: "UB-LATER", sendEmail: false }),
+  });
+  assert.equal(repeatedBank.status, 409);
+
   const duplicate = await fetch(`${base}/api/registrations`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -27,6 +27,7 @@ const RECORDED_METHODS = [
   { code: "admin", label: "Marked in admin" },
   { code: "comp", label: "Complimentary" },
   { code: "manual", label: "Manual" },
+  { code: "bank", label: "Bank" },
 ];
 
 const PAYNAMICS_ALIASES = {

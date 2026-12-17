@@ -16,10 +16,11 @@ const CHANNEL_LABELS = {
   admin: "Marked in admin",
   comp: "Complimentary",
   manual: "Manual",
+  bank: "Bank",
   other: "Other",
 };
 
-const CHANNEL_ORDER = ["upay", "hitpay_qr", "hitpay_online", "hitpay_card", "paynamics", "admin", "comp", "manual", "other"];
+const CHANNEL_ORDER = ["upay", "hitpay_qr", "hitpay_online", "hitpay_card", "paynamics", "admin", "comp", "manual", "bank", "other"];
 const BUYER_CHANNELS = new Set(["upay", "hitpay_qr", "hitpay_online", "hitpay_card", "paynamics"]);
 
 const KNOWN_METHODS = [
@@ -40,6 +41,7 @@ const DEFAULT_METHOD = {
   admin: "admin",
   comp: "comp",
   manual: "manual",
+  bank: "bank",
 };
 
 const UPAY_LABELS = {
@@ -85,7 +87,7 @@ function classifyPayment(method, detail) {
       label: UPAY_LABELS[method] || titleLabel(method.slice(5)) || "U Pay",
     };
   }
-  if (method === "hitpay:qr" || method === "hitpay:online" || method === "hitpay:card" || method === "admin" || method === "comp" || method === "manual") {
+  if (method === "hitpay:qr" || method === "hitpay:online" || method === "hitpay:card" || method === "admin" || method === "comp" || method === "manual" || method === "bank") {
     const channel = method === "hitpay:qr" ? "hitpay_qr" : method === "hitpay:online" ? "hitpay_online" : method === "hitpay:card" ? "hitpay_card" : method;
     return { channel, code: method, label: CHANNEL_LABELS[channel] };
   }

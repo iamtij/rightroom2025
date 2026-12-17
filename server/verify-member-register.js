@@ -6,6 +6,7 @@ import {
   registerMemberByAdmin,
   saveMember,
 } from "./members.js";
+import { recordManualBankPayment } from "./registrations.js";
 
 const db = openDatabase(":memory:");
 db.prepare("UPDATE ticket_products SET sales_start = '2020-01-01', sales_end = '2027-12-31', payments_open = 1 WHERE code = 'first_mover'").run();
@@ -90,6 +91,35 @@ assert.equal(payment.admin_user_id, 1);
 assert.match(payment.notes || "", /Paid on 2026-11-20/);
 assert.match(payment.notes || "", /Over the counter deposit/);
 
+const next = recordManualBankPayment(db, created.registration, {
+  bankReference: "UB-NEXT",
+  paidOn: "2026-12-15",
+  amountReceivedCents: 200_000,
+  notes: "December deposit",
+  sendEmail: false,
+}, 1);
+assert.equal(next.installments.filter((item) => item.status === "paid").length, 2);
+assert.equal(next.balance_cents, 1_000_000);
+assert.equal(next.installments[1].status, "paid");
+assert.equal(next.installments[1].amount_cents, 200_000);
+const nextPay = db.prepare(`
+  SELECT method, external_reference, notes, amount_cents, admin_user_id
+  FROM payments WHERE external_reference = 'UB-NEXT'
+`).get();
+assert.equal(nextPay.method, "bank");
+assert.equal(nextPay.amount_cents, 200_000);
+assert.equal(nextPay.admin_user_id, 1);
+assert.match(nextPay.notes || "", /Paid on 2026-12-15/);
+assert.match(nextPay.notes || "", /December deposit/);
+assert.throws(
+  () => recordManualBankPayment(db, next, { bankReference: "", sendEmail: false }, 1),
+  /Bank reference is required/,
+);
+assert.throws(
+  () => recordManualBankPayment(db, next, { bankReference: "UB-12345", sendEmail: false }, 1),
+  /already recorded/,
+);
+
 const after = listMembers(db).find((row) => row.id === member.id);
 assert.equal(after?.registrationReference, created.registration.reference);
 
@@ -125,6 +155,10 @@ assert.equal(full.error, undefined);
 assert.equal(full.registration.balance_cents, 0);
 assert.equal(full.registration.plan_status, "fully_paid");
 assert.ok(full.registration.qr_token);
+assert.throws(
+  () => recordManualBankPayment(db, full.registration, { bankReference: "BDO-EXTRA", sendEmail: false }, 1),
+  /Nothing is due/,
+);
 
 saveMember(db, {
   fullName: "Gold Free Member",
