@@ -105,7 +105,7 @@ function adminPaymentSettings(database) {
 
 function registrationTransactions(database, registrationId) {
   const ledger = database.prepare(`
-    SELECT amount_cents, method, external_reference, recorded_at
+    SELECT amount_cents, method, external_reference, share_reference, recorded_at
     FROM payments WHERE registration_id = ? ORDER BY id
   `).all(registrationId);
   const recorded = new Set(ledger.map((item) => item.external_reference).filter(Boolean));
@@ -155,8 +155,9 @@ function registrationTransactions(database, registrationId) {
       recorded: recorded.has(item.sender_ref_id),
     });
   }
+  const gatewayReferences = new Set(rows.map((row) => row.reference).filter(Boolean));
   for (const item of ledger) {
-    if (item.external_reference && rows.some((row) => row.reference === item.external_reference)) continue;
+    if (item.external_reference && gatewayReferences.has(item.external_reference)) continue;
     rows.push({
       at: item.recorded_at,
       provider: "Recorded",
@@ -164,7 +165,7 @@ function registrationTransactions(database, registrationId) {
       status: "paid",
       amountCents: item.amount_cents,
       reference: item.external_reference || "",
-      gateway: "",
+      gateway: item.share_reference ? "Shared reference" : "",
       recorded: true,
     });
   }
@@ -1270,7 +1271,7 @@ export function createApi() {
     }
     const registration = getRegistration(db(), row.id);
     const body = req.body || {};
-    const manualBank = ["bankReference", "paidOn", "notes", "amountReceivedCents", "sendEmail"].some((key) => Object.prototype.hasOwnProperty.call(body, key));
+    const manualBank = ["bankReference", "paidOn", "notes", "amountReceivedCents", "sendEmail", "shareReference"].some((key) => Object.prototype.hasOwnProperty.call(body, key));
     try {
       if (manualBank) {
         const updated = recordManualBankPayment(db(), registration, body, req.admin.id);

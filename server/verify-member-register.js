@@ -119,6 +119,17 @@ assert.throws(
   () => recordManualBankPayment(db, next, { bankReference: "UB-12345", sendEmail: false }, 1),
   /already recorded/,
 );
+const shared = recordManualBankPayment(db, next, {
+  bankReference: "UB-12345",
+  paidOn: "2026-12-16",
+  sendEmail: false,
+  shareReference: true,
+}, 1);
+assert.equal(shared.installments.filter((item) => item.status === "paid").length, 3);
+const sharedRows = db.prepare("SELECT share_reference, notes FROM payments WHERE external_reference = 'UB-12345' ORDER BY id").all();
+assert.equal(sharedRows.length, 2);
+assert.equal(sharedRows[1].share_reference, 1);
+assert.match(sharedRows[1].notes || "", /Shared bank reference/);
 
 const after = listMembers(db).find((row) => row.id === member.id);
 assert.equal(after?.registrationReference, created.registration.reference);
@@ -243,5 +254,34 @@ const earlyRejected = registerMemberByAdmin(db, earlyMember.id, {
 }, 1);
 assert.equal(earlyRejected.status, 400);
 assert.match(earlyRejected.error, /January start/);
+
+saveMember(db, {
+  fullName: "Shared Reference Member",
+  email: "shared.ref@example.com",
+  mobile: "09171110006",
+  chapter: "BNI Eagles",
+  category: "Care",
+  businessName: "Care Co",
+  regStatus: "updated",
+  country: "Philippines",
+  goldClub: false,
+});
+const sharedMember = db.prepare("SELECT id FROM members WHERE email = ?").get("shared.ref@example.com");
+const sharedBlocked = registerMemberByAdmin(db, sharedMember.id, {
+  productCode: "first_mover",
+  paymentPlan: "installment",
+  bankReference: "BDO-55",
+  sendEmail: false,
+}, 1);
+assert.equal(sharedBlocked.status, 409);
+const sharedOpen = registerMemberByAdmin(db, sharedMember.id, {
+  productCode: "first_mover",
+  paymentPlan: "installment",
+  bankReference: "BDO-55",
+  sendEmail: false,
+  shareReference: true,
+}, 1);
+assert.equal(sharedOpen.error, undefined);
+assert.equal(db.prepare("SELECT share_reference FROM payments WHERE registration_id = ?").get(sharedOpen.registration.id).share_reference, 1);
 
 console.log("verify-member-register: ok");

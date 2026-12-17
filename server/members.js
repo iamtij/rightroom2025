@@ -555,11 +555,15 @@ export function registerMemberByAdmin(db, memberId, input, adminUserId) {
 
   const details = bankPaymentDetails(input, today);
   if (details.error) return details;
-  const { bankReference, paidOn, amountReceivedCents, rawNotes: notes, sendEmail } = details;
+  const { bankReference, paidOn, amountReceivedCents, rawNotes: notes, sendEmail, shareReference } = details;
   const paymentNotes = details.notes;
 
   if (quote.dueTodayCents > 0 && !bankReference) {
     return { error: "Bank reference is required.", status: 400 };
+  }
+  if (bankReference && !shareReference) {
+    const taken = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(bankReference);
+    if (taken) return { error: "That bank reference is already recorded.", status: 409 };
   }
 
   let registration;
@@ -615,6 +619,7 @@ export function registerMemberByAdmin(db, memberId, input, adminUserId) {
       notes: paymentNotes || null,
       adminUserId,
       notify: sendEmail,
+      shareReference,
     });
   } catch (error) {
     cancelRegistration(db, registration.id);

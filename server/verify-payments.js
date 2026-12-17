@@ -931,6 +931,15 @@ try {
     body: JSON.stringify({ bankReference: "UB-LATER", sendEmail: false }),
   });
   assert.equal(repeatedBank.status, 409);
+  const sharedBank = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ bankReference: "UB-LATER", paidOn: "2026-12-16", sendEmail: false, shareReference: true }),
+  });
+  const sharedBankBody = await sharedBank.json();
+  assert.equal(sharedBank.status, 200);
+  assert.equal(sharedBankBody.payments.filter((item) => item.status === "paid").length, 3);
+  assert.equal(sharedBankBody.transactions.filter((item) => item.reference === "UB-LATER" && item.gateway === "Shared reference").length, 1);
 
   const duplicate = await fetch(`${base}/api/registrations`, {
     method: "POST",

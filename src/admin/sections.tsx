@@ -1041,6 +1041,7 @@ const emptyBankPayment = {
   amountReceived: "",
   notes: "",
   sendEmail: true,
+  shareReference: false,
 };
 
 function BankPaymentDialog({
@@ -1077,6 +1078,7 @@ function BankPaymentDialog({
       amountReceived: pesoInput(remaining),
       notes: "",
       sendEmail: true,
+      shareReference: false,
     });
   }, [row?.reference, due?.label, remaining]);
 
@@ -1101,6 +1103,7 @@ function BankPaymentDialog({
           amountReceivedCents,
           notes: draft.notes.trim(),
           sendEmail: draft.sendEmail,
+          shareReference: draft.shareReference,
         }),
       });
       onSaved();
@@ -1164,6 +1167,10 @@ function BankPaymentDialog({
             Settlement uses the schedule amount above. Amount received is kept in the payment notes for audit.
           </p>
         </div>
+        <label className="mt-3 flex items-start gap-2 text-sm font-semibold">
+          <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#D0202E]" checked={draft.shareReference} onChange={(event) => setDraft({ ...draft, shareReference: event.target.checked })} />
+          <span>Shared bank reference. This deposit reference is already used on another payment.</span>
+        </label>
         <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
           <input type="checkbox" className="h-5 w-5 accent-[#D0202E]" checked={draft.sendEmail} onChange={(event) => setDraft({ ...draft, sendEmail: event.target.checked })} />
           Send payment confirmation / entry pass email
@@ -2418,6 +2425,7 @@ const emptyRegisterDraft = {
   amountReceived: "",
   notes: "",
   sendEmail: true,
+  shareReference: false,
 };
 
 function MemberBankRegisterDialog({
@@ -2471,6 +2479,7 @@ function MemberBankRegisterDialog({
           amountReceived: quote ? String(quote.dueTodayCents / 100) : "",
           notes: "",
           sendEmail: true,
+          shareReference: false,
         });
       })
       .catch((error) => {
@@ -2522,6 +2531,7 @@ function MemberBankRegisterDialog({
           amountReceivedCents,
           notes: draft.notes.trim(),
           sendEmail: draft.sendEmail,
+          shareReference: draft.shareReference,
         }),
       });
       onClose();
@@ -2627,6 +2637,10 @@ function MemberBankRegisterDialog({
             <p className="m-0 text-[#A8131F]">This ticket/plan is not available.</p>
           )}
         </div>
+        <label className="mt-3 flex items-start gap-2 text-sm font-semibold">
+          <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#D0202E]" checked={draft.shareReference} onChange={(event) => setDraft({ ...draft, shareReference: event.target.checked })} />
+          <span>Shared bank reference. This deposit reference is already used on another payment.</span>
+        </label>
         <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
           <input type="checkbox" className="h-5 w-5 accent-[#D0202E]" checked={draft.sendEmail} onChange={(event) => setDraft({ ...draft, sendEmail: event.target.checked })} />
           Send payment confirmation / entry pass email

@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS payments (
   external_reference TEXT,
   notes TEXT,
   admin_user_id INTEGER,
+  share_reference INTEGER NOT NULL DEFAULT 0,
   recorded_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -373,7 +374,7 @@ CREATE TABLE IF NOT EXISTS pass_scans (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_pass_scans_registration ON pass_scans(registration_id, result);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL AND share_reference = 0;
 
 CREATE TABLE IF NOT EXISTS rate_hits (
   id INTEGER PRIMARY KEY,
@@ -605,6 +606,9 @@ function migrate(db) {
   if (!paymentColumns.has("notes")) {
     db.exec("ALTER TABLE payments ADD COLUMN notes TEXT");
   }
+  if (!paymentColumns.has("share_reference")) {
+    db.exec("ALTER TABLE payments ADD COLUMN share_reference INTEGER NOT NULL DEFAULT 0");
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS admin_sessions (
       id TEXT PRIMARY KEY,
@@ -655,7 +659,8 @@ function migrate(db) {
   backfillPhoneKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_members_phone ON members(phone_key)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_registrations_phone ON registrations(phone_key)");
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL");
+  db.exec("DROP INDEX IF EXISTS idx_payments_external");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL AND share_reference = 0");
   db.exec(`
     CREATE TABLE IF NOT EXISTS rate_hits (
       id INTEGER PRIMARY KEY,

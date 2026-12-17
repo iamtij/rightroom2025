@@ -642,6 +642,8 @@ export function bankPaymentDetails(input, today = "") {
     noteParts.push(`Amount received: ${(amountReceivedCents / 100).toLocaleString("en-PH", { maximumFractionDigits: 2 })}`);
   }
   if (rawNotes) noteParts.push(rawNotes);
+  const shareReference = input?.shareReference === true;
+  if (shareReference) noteParts.push("Shared bank reference");
   return {
     bankReference,
     paidOn,
@@ -649,6 +651,7 @@ export function bankPaymentDetails(input, today = "") {
     rawNotes,
     notes: noteParts.join(". "),
     sendEmail: input?.sendEmail !== false,
+    shareReference,
   };
 }
 
@@ -660,8 +663,10 @@ export function recordManualBankPayment(db, registration, input, adminUserId) {
   const details = bankPaymentDetails(input, manilaParts().date);
   if (details.error) throw paymentError(details.error, details.status || 400);
   if (!details.bankReference) throw paymentError("Bank reference is required.");
-  const taken = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(details.bankReference);
-  if (taken) throw paymentError("That bank reference is already recorded.", 409);
+  if (!details.shareReference) {
+    const taken = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(details.bankReference);
+    if (taken) throw paymentError("That bank reference is already recorded.", 409);
+  }
   const due = registration.installments.find((item) => item.status === "due");
   const payAmount = due ? due.amount_cents - due.amount_paid_cents : 0;
   if (!due || payAmount <= 0) throw paymentError("Nothing is due");
@@ -674,6 +679,7 @@ export function recordManualBankPayment(db, registration, input, adminUserId) {
     notes: details.notes || null,
     adminUserId,
     notify: details.sendEmail,
+    shareReference: details.shareReference,
   });
 }
 
@@ -689,9 +695,10 @@ export function recordPayment(db, input) {
     if (input.amountCents <= 0 || input.amountCents > remaining) {
       throw new Error("Payment does not match the amount still due");
     }
+    const shareReference = input.method === "bank" && input.shareReference ? 1 : 0;
     const paymentInsert = db.prepare(`
-      INSERT INTO payments (registration_id, installment_id, amount_cents, currency, method, external_reference, notes, admin_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO payments (registration_id, installment_id, amount_cents, currency, method, external_reference, notes, admin_user_id, share_reference)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       registration.id,
       target.id,
@@ -701,6 +708,7 @@ export function recordPayment(db, input) {
       input.externalReference || null,
       input.notes || null,
       input.adminUserId || null,
+      shareReference,
     );
     const paymentId = paymentInsert.lastInsertRowid;
     if (input.adminUserId) {
