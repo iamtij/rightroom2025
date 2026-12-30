@@ -5,6 +5,7 @@ import { sendEmail, sendSms } from "./providers.js";
 import { paymentChannelLabel } from "./labels.js";
 import { renderEntryPass, renderInstallmentReminder, renderPlainEmail, renderPaymentConfirmation, templateUses } from "./templates.js";
 import { reportError } from "./report-error.js";
+import { freezeOverdueInstallments } from "./installment-freeze.js";
 import { expireUnpaidFirstPayments } from "./payment-hold.js";
 import { addDays, formatLongDate, manilaParts } from "./time.js";
 import { syncAudienceTags } from "./messaging.js";
@@ -217,6 +218,7 @@ export function queuePaymentConfirmationAfterPayment(db, registrationId, payment
 
 export async function runReminders(db, now = new Date()) {
   expireUnpaidFirstPayments(db, now.getTime());
+  freezeOverdueInstallments(db, manilaParts(now).date);
   syncAudienceTags(db);
   const clock = manilaParts(now);
   const rules = db.prepare("SELECT * FROM reminder_rules WHERE enabled = 1").all();

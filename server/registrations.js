@@ -4,6 +4,7 @@ import { registrationBalance, testTicketEnabled } from "./db.js";
 import { goldOnRegular, hitpayRewardPurpose, pricePlan, resolveGoldReward, scheduleNoteFromInstallments } from "./gold-club.js";
 import { syncRosterTickets } from "./members.js";
 import { stagingTestRegistrationAllowed } from "./staging-early-payments.js";
+import { applyInstallmentFreeze } from "./installment-freeze.js";
 import { addDays, manilaParts } from "./time.js";
 import { REGULAR_CENTS, buildComparison, discountBaseCents, trainingApplies, trainingOffer, usesRegularDiscount } from "./training-director.js";
 
@@ -135,6 +136,7 @@ export function firstPaidAt(db, registrationId) {
 }
 
 export function getRegistration(db, id) {
+  applyInstallmentFreeze(db, id);
   const registration = db.prepare(`
     SELECT r.*, p.name AS product_name, p.code AS product_code, p.fee_bearer AS fee_bearer
     FROM registrations r
@@ -581,6 +583,7 @@ export function discardUnopenedRegistration(db, id) {
 export function payInFullEligible(registration) {
   if (!registration || registration.payment_plan !== "installment") return false;
   if (registration.balance_cents <= 0) return false;
+  if (registration.plan_status === "frozen") return true;
   const open = registration.installments.filter((item) => item.status !== "paid" && item.status !== "waived");
   return open.length > 1;
 }
@@ -694,6 +697,9 @@ export function recordPayment(db, input) {
     const remaining = target.amount_cents - target.amount_paid_cents;
     if (input.amountCents <= 0 || input.amountCents > remaining) {
       throw new Error("Payment does not match the amount still due");
+    }
+    if (registration.plan_status === "frozen" && input.amountCents !== remaining && !input.allowPartial) {
+      throw new Error("This installment plan has ended. Pay the remaining Regular balance in full.");
     }
     const shareReference = input.method === "bank" && input.shareReference ? 1 : 0;
     const paymentInsert = db.prepare(`

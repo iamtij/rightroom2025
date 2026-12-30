@@ -91,7 +91,7 @@ saveMember(db, {
   regStatus: "updated",
 });
 setSecondDue(payFirst(installment("Joy Dizon", "joy@example.com", "09171000004", "BNI Legacy"), "upay:instapay"), "2026-10-28");
-setSecondDue(payFirst(installment("Paolo Lim", "paolo@example.com", "09171000005"), "upay:instapay"), "2026-10-26");
+setSecondDue(payFirst(installment("Paolo Lim", "paolo@example.com", "09171000005"), "upay:instapay"), "2026-10-25");
 
 const fresh = installment("Nia Flores", "nia@example.com", "09171000006");
 const comp = payFirst(installment("Liza Ong", "liza@example.com", "09171000007"), "comp");
@@ -125,8 +125,8 @@ assert.equal(report.activity.collected.PHP, 30_000);
 assert.equal(report.activity.cancellations, 1);
 assert.equal(report.activity.reached15, 1);
 assert.equal(report.collected.PHP, 1_730_000);
-assert.equal(report.scheduled.PHP, 6_570_000);
-assert.equal(report.overdue.PHP, 600_000);
+assert.equal(report.scheduled.PHP, 5_570_000);
+assert.equal(report.overdue.PHP, 2_100_000);
 assert.equal(report.overdueRegistrations, 3);
 assert.equal(report.unpaid.PHP, 0);
 assert.equal(report.unpaidRegistrations, 0);
@@ -155,7 +155,7 @@ assert.deepEqual(report.chapters, [{ name: "BNI Legacy", count: 1 }]);
 assert.equal(report.health.atRisk[0].name, "Joy Dizon");
 assert.equal(report.health.atRisk[0].chapter, "BNI Legacy");
 assert.equal(report.health.atRisk[0].daysLate, 14);
-assert.equal(report.health.atRisk[0].movesOn, "2026-11-13");
+assert.equal(report.health.atRisk[0].movesOn, "2026-11-14");
 assert.equal(report.health.atRisk[0].cents, 200_000);
 assert.deepEqual(report.methods.map((method) => [method.label, method.cents, method.percent]), [
   ["Manual", 1_200_000, 69],
@@ -167,8 +167,8 @@ const mail = renderDailyReport(report);
 assert.match(mail.html, /As of Wednesday, November 11, 2026 · 9:00 AM \(PHT\)/);
 assert.match(mail.html, /Covers Nov 10, 9:00 AM to Nov 11, 9:00 AM/);
 assert.match(mail.html, /₱17,300/);
-assert.match(mail.html, /₱65,700/);
-assert.match(mail.html, /₱6,000/);
+assert.match(mail.html, /₱55,700/);
+assert.match(mail.html, /₱21,000/);
 assert.match(mail.html, /3 registrations behind · 1 moved to the Regular price/);
 assert.match(mail.html, /Joy Dizon/);
 assert.match(mail.html, /By chapter/);
@@ -176,8 +176,8 @@ assert.match(mail.html, /BNI Legacy/);
 assert.equal(mail.html.includes("Cancellations are not included"), false);
 assert.match(mail.html, />Total</);
 assert.match(mail.html, /14 days/);
-assert.match(mail.html, /Nov 13/);
-assert.match(mail.html, /More than 15 days late · Regular price/);
+assert.match(mail.html, /Nov 14/);
+assert.match(mail.html, /After the cutoff · Regular price/);
 assert.match(mail.html, /Moved to Regular price/);
 assert.equal(mail.html.includes("height:5px;background:#CF2030"), false);
 assert.equal(mail.html.includes("Complimentary"), false);
@@ -212,7 +212,7 @@ createRegistration(db, {
 const withUnpaid = buildDailyReport(db, asOf);
 assert.equal(withUnpaid.unpaidHold, 2);
 assert.equal(withUnpaid.seatsConfirmed, report.seatsConfirmed);
-assert.equal(withUnpaid.overdue.PHP, 600_000);
+assert.equal(withUnpaid.overdue.PHP, 2_100_000);
 assert.equal(withUnpaid.overdueRegistrations, 3);
 assert.equal(withUnpaid.unpaid.PHP, 1_200_000);
 assert.equal(withUnpaid.unpaidRegistrations, 1);

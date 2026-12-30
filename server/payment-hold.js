@@ -257,5 +257,6 @@ export function settleOpeningPayment(db, input) {
     method: input.method,
     externalReference: input.externalReference,
     adminUserId: input.adminUserId,
+    allowPartial: true,
   });
 }

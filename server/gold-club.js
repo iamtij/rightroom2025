@@ -190,6 +190,7 @@ function applyUpgrade(db, registrationId, nextReward) {
   `).get(registrationId);
   const items = db.prepare("SELECT * FROM registration_installments WHERE registration_id = ? ORDER BY sequence").all(registrationId);
   if (!registration || !items.length) return;
+  if (registration.plan_status === "frozen") return;
   if (registration.applied_rate === "training" && registration.training_rate_cents != null) {
     const product = db.prepare("SELECT full_price_cents, currency FROM ticket_products WHERE id = ?").get(registration.product_id);
     const goldOnPromo = pricePlan([{ kind: "full", amount_cents: product.full_price_cents }], nextReward, product.currency);

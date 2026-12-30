@@ -415,7 +415,7 @@ type StoredPayment = {
   amountCents: number;
   listAmountCents?: number;
   amountPaidCents?: number;
-  status: "paid" | "due" | "upcoming" | "covered";
+  status: "paid" | "due" | "upcoming" | "covered" | "closed";
 };
 
 type AppliedCoupon = {
@@ -445,7 +445,9 @@ type StoredRegistration = {
   canPayInFull?: boolean;
   payments: StoredPayment[];
   status?: "pending" | "confirmed" | "cancelled";
-  planStatus: "active" | "fully_paid" | "cancelled";
+  planStatus: "active" | "fully_paid" | "cancelled" | "frozen";
+  installmentFrozen?: boolean;
+  installmentCutoffOn?: string | null;
   paymentHoldUntil?: string | null;
   qrReady?: boolean;
   qrToken?: string;
@@ -468,8 +470,9 @@ function payInFullBalance(record: StoredRegistration) {
 
 function showPayInFull(record: StoredRegistration) {
   if (record.plan !== "installment" || record.planStatus === "fully_paid" || record.currency !== "PHP") return false;
+  if (record.planStatus === "frozen" || record.installmentFrozen) return true;
   if (typeof record.canPayInFull === "boolean") return record.canPayInFull;
-  return record.payments.filter((item) => item.status !== "paid" && item.status !== "covered").length > 1;
+  return record.payments.filter((item) => item.status !== "paid" && item.status !== "covered" && item.status !== "closed").length > 1;
 }
 
 function formatHoldDeadline(iso: string) {
@@ -2101,7 +2104,7 @@ function RegistrationWizard() {
           <label className="flex items-start gap-2.5 rounded-xl bg-[#FBE9EA] p-3.5 text-[13px] leading-normal text-[#2A2A2E]">
             <input type="checkbox" className="mt-0.5 h-5 w-5 accent-[#D0202E]" checked={agreed} onChange={(event) => { setAgreed(event.target.checked); setTicketError(""); }} />
             <span>
-              I understand: if a payment is 15+ days late, my ticket moves to the Regular rate (₱18,000). What I've paid is kept.{" "}
+              I understand: the cutoff day still counts. For a December 15 First Mover payment, that last day is December 31. After the cutoff, the installment plan stops and I pay the remaining Regular balance (₱18,000 total). What I've paid is kept.{" "}
               <a href="/terms#refunds" target="_blank" rel="noreferrer" className="font-semibold text-[#A8131F]">Terms</a>
             </span>
           </label>
@@ -3423,7 +3426,7 @@ function Manage({
       payload.planStatus !== "fully_paid" &&
       payload.payments.some((item) => item.status === "due");
     setPayingInstallment(shouldOpenPay);
-    setPayingInFull(false);
+    setPayingInFull(Boolean(shouldOpenPay && (payload.planStatus === "frozen" || payload.installmentFrozen)));
   }
 
   useEffect(() => {
@@ -3665,6 +3668,7 @@ function Manage({
 
   async function startPayment() {
     if (!record || busy || record.currency !== "PHP" || !channel) return;
+    const frozenPlan = record.planStatus === "frozen" || Boolean(record.installmentFrozen);
     if (channel === "upay" && upayCheckout.checkoutMode === "pending_partner_api") {
       setError("UnionBank UPay needs Developer Portal credentials before checkout can open. The biller link alone shows Processing Error on UnionBank's site.");
       return;
@@ -3693,10 +3697,10 @@ function Manage({
         headers: resumeHeaders({ "Content-Type": "application/json" }, record.resumeToken),
         body: JSON.stringify(
           paynamics
-            ? { pchannel: paynamicsChannel, payInFull: payingInFull }
+            ? { pchannel: paynamicsChannel, payInFull: payingInFull || frozenPlan }
             : hitpay
-              ? { channel: hitpay, payInFull: payingInFull }
-              : { paymentMethod: method, payInFull: payingInFull },
+              ? { channel: hitpay, payInFull: payingInFull || frozenPlan }
+              : { paymentMethod: method, payInFull: payingInFull || frozenPlan },
         ),
       });
       const payload = await response.json();
@@ -3802,7 +3806,8 @@ function Manage({
   const due = record.payments.find((item) => item.status === "due");
   const payInFullAmount = payInFullBalance(record);
   const payInFullVisible = showPayInFull(record);
-  const chargeBase = payingInFull ? payInFullAmount : due ? due.amountCents - (due.amountPaidCents || 0) : 0;
+  const frozen = record.planStatus === "frozen" || Boolean(record.installmentFrozen);
+  const chargeBase = payingInFull || frozen ? payInFullAmount : due ? due.amountCents - (due.amountPaidCents || 0) : 0;
   const dueBase = due ? due.amountCents - (due.amountPaidCents || 0) : 0;
   const manageBearer: FeeBearer = record.feeBearer === "pass" ? "pass" : "shoulder";
   const manageRate = selectedFeeRate(channel, channels, paynamicsChannel, paynamicsMethods);
@@ -3814,7 +3819,9 @@ function Manage({
   const expiredHold = holdCancelled(record);
   const openingHold = Boolean(record.paymentHoldUntil) && paid.length === 0 && !expiredHold && record.currency === "PHP";
   const holdDeadline = openingHold && record.paymentHoldUntil ? formatHoldDeadline(record.paymentHoldUntil) : "";
-  const keepUntil = !openingHold && !expiredHold && due && due.dueOn !== "on-registration" ? addDays(due.dueOn, 15) : null;
+  const keepUntil = !frozen && !openingHold && !expiredHold && due && due.dueOn !== "on-registration"
+    ? (record.installmentCutoffOn || addDays(due.dueOn, 16))
+    : null;
   const shownBadgeName = badgeName.trim() || "Your name";
   const shownBadgeCompany = badgeCompany.trim() || "Your company";
   return (
@@ -3839,6 +3846,8 @@ function Manage({
           ? "You're all paid up. Your QR ticket is ready."
           : holdDeadline
             ? `Pay by ${holdDeadline} to lock this ticket.`
+            : frozen
+            ? `The installment plan has ended. Pay ${money(remaining, record.currency)} now to keep this seat at the Regular rate of ${money(record.totalCents, record.currency)}.`
             : due && keepUntil && record.currency === "PHP" && record.plan === "installment"
             ? `Pay by ${formatLongDate(keepUntil)} to keep your ${money(record.totalCents, record.currency)} rate.`
             : due
@@ -3856,7 +3865,7 @@ function Manage({
         <Progress payments={record.payments} label={`${paid.length} of ${record.payments.length} payments made${due ? `, payment ${record.payments.indexOf(due) + 1} due` : ""}`} />
         <span className="text-[13px] text-[#5C5C63]">{paid.length} of {record.payments.length} payments made · {money(remaining, record.currency)} remaining</span>
       </div>
-      {payInFullVisible && !payingInstallment ? (
+      {payInFullVisible && !payingInstallment && !frozen ? (
         <button
           type="button"
           disabled={busy}
@@ -3884,10 +3893,12 @@ function Manage({
           {record.currency === "PHP" && record.planStatus !== "fully_paid" && !expiredHold ? (
             payingInstallment ? (
               <>
-                <h2 className="m-0 text-[17px] font-bold">{payingInFull ? "Pay remaining balance" : "Choose how to pay"}</h2>
-                {payingInFull ? (
+                <h2 className="m-0 text-[17px] font-bold">{payingInFull || frozen ? "Pay remaining balance" : "Choose how to pay"}</h2>
+                {payingInFull || frozen ? (
                   <p className="m-0 text-sm text-[#3A3A40]">
-                    One checkout for {money(payInFullAmount, record.currency)}. Prior payments still count toward your total.
+                    {frozen
+                      ? `The installment plan has ended. One checkout for ${money(payInFullAmount, record.currency)} at the Regular rate. Prior payments still count toward ₱18,000.`
+                      : `One checkout for ${money(payInFullAmount, record.currency)}. Prior payments still count toward your total.`}
                   </p>
                 ) : null}
                 <PaymentChoices
@@ -3928,6 +3939,7 @@ function Manage({
                     paynamicsMethods.find((item) => item.code === paynamicsChannel)?.label || "",
                   )}
                 </button>
+                {frozen ? null : (
                 <button
                   type="button"
                   disabled={busy}
@@ -3940,6 +3952,7 @@ function Manage({
                 >
                   Cancel
                 </button>
+                )}
                 {error ? <p className="m-0 text-sm text-[#A8131F]">{error}</p> : null}
               </>
             ) : (
@@ -3948,12 +3961,12 @@ function Manage({
                 disabled={busy}
                 onClick={() => {
                   setError("");
-                  setPayingInFull(false);
+                  setPayingInFull(frozen);
                   setPayingInstallment(true);
                 }}
                 className="rounded-full bg-[#D0202E] px-4 py-3.5 text-base font-bold text-white disabled:bg-[#E4A0A6]"
               >
-                Pay {money(due.amountCents, record.currency)} now
+                {frozen ? `Pay ${money(remaining, record.currency)} in full` : `Pay ${money(due.amountCents, record.currency)} now`}
               </button>
             )
           ) : (
@@ -3964,9 +3977,13 @@ function Manage({
               This first payment locks the ticket. After {holdDeadline}, this registration is cancelled and you start again.
             </p>
           ) : null}
-          {keepUntil && record.currency === "PHP" ? (
+          {frozen ? (
             <p className="m-0 text-[13px] leading-snug text-[#5C5C63]">
-              After {formatLongDate(keepUntil)}, your ticket moves to the Regular rate (₱18,000).
+              After the cutoff, the only option is to pay the remaining Regular balance in full by May 31, 2027.
+            </p>
+          ) : keepUntil && record.currency === "PHP" ? (
+            <p className="m-0 text-[13px] leading-snug text-[#5C5C63]">
+              {formatLongDate(keepUntil)} still counts. After that, the installment plan stops and the ticket moves to the Regular rate (₱18,000).
             </p>
           ) : null}
         </div>
@@ -3978,7 +3995,7 @@ function Manage({
           const when = slot
             ? `${dated ? formatLongDate(item.dueOn).split(",")[0] : "Today"} · slot fee`
             : item.label;
-          const status = item.status === "paid" ? "Paid" : item.status === "due" ? "Due" : "Upcoming";
+          const status = item.status === "paid" ? "Paid" : item.status === "due" ? "Due" : item.status === "closed" ? "Closed" : item.status === "covered" ? "Covered" : "Upcoming";
           return (
             <div
               key={`${item.dueOn}-${item.label}`}
@@ -3986,7 +4003,9 @@ function Manage({
             >
               <span>{when}</span>
               <span>
-                {item.status === "due" ? `Due · ${money(item.amountCents, record.currency)}` : (
+                {item.status === "due" ? `Due · ${money(item.amountCents, record.currency)}` : item.status === "closed" ? (
+                  <span className="text-[#5C5C63]">Closed</span>
+                ) : (
                   <>
                     <span className="text-[#5C5C63]">{status} · </span>
                     {money(item.amountCents, record.currency)}

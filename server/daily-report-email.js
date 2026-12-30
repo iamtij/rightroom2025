@@ -472,7 +472,7 @@ export function renderDailyReport(report) {
   ].join("");
 
   const notes = report.notes.map((note) => `<li style="margin:0 0 6px;font-size:14px;line-height:1.45;">${esc(note)}</li>`).join("");
-  const healthHint = report.healthHint || (report.screen ? "" : `${countLabel(report.health.total, "open installment plan")}. 1–3 days late is a nudge, 4–7 a call, 8–15 an escalation. After more than 15 days, the balance automatically becomes the Regular price.`);
+  const healthHint = report.healthHint || (report.screen ? "" : `${countLabel(report.health.total, "open installment plan")}. 1–3 days late is a nudge, 4–7 a call, 8–16 an escalation. The cutoff day still counts. After that, the installment plan stops and the balance becomes the Regular price.`);
 
   const html = `<!doctype html>
 <html lang="en">

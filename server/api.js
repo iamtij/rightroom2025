@@ -10,6 +10,7 @@ import {
 import { beginMfaSetup, clearSessionCookie, cookieValue, createAdmin, listAdmins, readMfaSetup, readSession, revokeSession, seedAdmin, sessionCookie, signSession, verifyPassword, verifyTotp } from "./auth.js";
 import { admitPass, cancelRegistration, compRegistration, createRegistration, discardUnopenedRegistration, ensureResumeToken, entryPassEligible, findRegistrationByContact, getEntryPass, getRegistration, payInFullEligible, recordManualBankPayment, recordPayment, resumeTokenMatches, scheduleNoteFromInstallments, updateBadge, updateRegistration } from "./registrations.js";
 import { buildRegistrationsCsv, registrationsCsvFilename } from "./registration-csv.js";
+import { installmentCutoffOn } from "./installment-freeze.js";
 import { assignFirstPaymentHold, expireRegistrationHold, firstPaymentHoldEnabled, HOLD_EXPIRED_MESSAGE } from "./payment-hold.js";
 import { listFirstPaymentBackfillTargets } from "./backfill-payment-confirmations.js";
 import { sendEntryPassForRegistration, sendPaymentConfirmation, syncBuiltinSchedule } from "./reminders.js";
@@ -179,7 +180,9 @@ function present(registration, options = {}) {
   let opened = false;
   const payments = registration.installments.map((item) => {
     let status = "upcoming";
-    if (item.status === "waived" || (item.amount_cents === 0 && (item.list_amount_cents || 0) > item.amount_cents)) status = "covered";
+    if (item.status === "waived" || (item.amount_cents === 0 && (item.list_amount_cents || 0) > item.amount_cents)) {
+      status = registration.plan_status === "frozen" ? "closed" : "covered";
+    }
     else if (item.status === "paid") status = "paid";
     else if (!opened) {
       status = "due";
@@ -226,9 +229,14 @@ function present(registration, options = {}) {
     goldDiscountCents: registration.gold_discount_cents || 0,
     refundDue: Boolean(registration.refund_due),
     refundAmountCents: registration.refund_amount_cents || 0,
-    scheduleNote: scheduleNoteFromInstallments(registration.installments || []),
+    scheduleNote: registration.plan_status === "frozen" ? "" : scheduleNoteFromInstallments(registration.installments || []),
     status: registration.status,
     planStatus: registration.status === "cancelled" ? "cancelled" : registration.balance_cents === 0 ? "fully_paid" : registration.plan_status || "active",
+    installmentFrozen: registration.plan_status === "frozen" && registration.balance_cents > 0,
+    installmentCutoffOn: (() => {
+      const due = registration.installments.find((item) => item.status === "due" && item.kind !== "on_registration");
+      return due?.due_on ? installmentCutoffOn(due.due_on) : null;
+    })(),
     late: installmentIsLate(registration),
     qrReady: entryPassEligible(registration),
     registeredOn: registration.registered_on,

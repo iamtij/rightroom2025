@@ -137,7 +137,7 @@ const goldRewards = [
   { value: "GOLD_50", label: "50" },
   { value: "GOLD_3000", label: "3,000" },
 ];
-type Payment = { label: string; dueOn: string; amountCents: number; amountPaidCents?: number; status: "paid" | "due" | "upcoming" };
+type Payment = { label: string; dueOn: string; amountCents: number; amountPaidCents?: number; status: "paid" | "due" | "upcoming" | "covered" | "closed" };
 type LedgerTransaction = {
   at: string;
   provider: string;
@@ -1325,7 +1325,7 @@ function RegistrationView({
           <h3 className="m-0 text-[15px] font-bold">Payment plan</h3>
           {canAddPayment ? <button type="button" className={buttonClass} onClick={() => setAddingPayment(true)}>Add bank payment</button> : null}
         </div>
-        <p className="m-0 text-sm text-[#5C5C63]">{row.plan === "installment" ? "Installment" : "Paid in full"} · {money(row.totalCents, row.currency)} total · {money(row.totalCents - row.balanceCents, row.currency)} paid</p>
+        <p className="m-0 text-sm text-[#5C5C63]">{row.planStatus === "frozen" ? "Installment ended · Regular balance" : row.plan === "installment" ? "Installment" : "Paid in full"} · {money(row.totalCents, row.currency)} total · {money(row.totalCents - row.balanceCents, row.currency)} paid</p>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
@@ -1338,7 +1338,7 @@ function RegistrationView({
                   <td className={tdClass}>{item.label}</td>
                   <td className={tdClass}>{money(item.amountCents, row.currency)}</td>
                   <td className={tdClass}>{money(item.amountPaidCents || 0, row.currency)}</td>
-                  <td className={tdClass}>{item.status === "due" ? "Due now" : item.status === "paid" ? "Paid" : "Upcoming"}</td>
+                  <td className={tdClass}>{item.status === "due" ? "Due now" : item.status === "paid" ? "Paid" : item.status === "closed" ? "Closed" : item.status === "covered" ? "Covered" : "Upcoming"}</td>
                 </tr>
               ))}
             </tbody>

@@ -6,6 +6,7 @@ import { sendEmail } from "./providers.js";
 import { reportError } from "./report-error.js";
 import { renderDailyReport } from "./daily-report-email.js";
 import { buildRegistrationPoster, posterRecipients, renderRegistrationPoster } from "./registration-poster.js";
+import { freezeOverdueInstallments } from "./installment-freeze.js";
 import { HAS_RECORDED_PAYMENT_SQL } from "./registrations.js";
 import { addDays, formatMoney, manilaParts } from "./time.js";
 
@@ -19,8 +20,8 @@ const BANDS = [
   { key: "soon", label: "Due in the next 7 days", color: "#A86A00", late: false },
   { key: "nudge", label: "1–3 days late · nudge", color: "#E5646C", late: true },
   { key: "call", label: "4–7 days late · call", color: "#CF2030", late: true },
-  { key: "escalate", label: "8–15 days late · escalate", color: "#8F1420", late: true },
-  { key: "day15", label: "More than 15 days late · Regular price", color: "#000000", late: true },
+  { key: "escalate", label: "8–16 days late · escalate", color: "#8F1420", late: true },
+  { key: "day15", label: "After the cutoff · Regular price", color: "#000000", late: true },
 ];
 
 function norm(column) {
@@ -109,7 +110,7 @@ function classifyPlan(items, today) {
     let key = "day15";
     if (days <= 3) key = "nudge";
     else if (days <= 7) key = "call";
-    else if (days <= 15) key = "escalate";
+    else if (days <= 16) key = "escalate";
     return { key, days, overdueCents, oldest };
   }
   return { key: soon ? "soon" : "track", days: 0, overdueCents: 0, oldest: null };
@@ -181,6 +182,7 @@ export function reportRecipients(value = process.env.DAILY_REPORT_TO) {
 
 export function buildDailyReport(db, asOf = new Date()) {
   const today = manilaParts(asOf).date;
+  freezeOverdueInstallments(db, today);
   const windowStart = new Date(asOf.getTime() - 24 * 60 * 60 * 1000);
   const from = utcStamp(windowStart);
   const until = utcStamp(asOf);
@@ -368,15 +370,15 @@ export function buildDailyReport(db, asOf = new Date()) {
     const band = bandState.get(placed.key);
     band.count += 1;
     addMoney(band.overdue, plan.currency, placed.overdueCents);
-    if (placed.oldest && placed.days > 15 && daysBetween(placed.oldest, yesterday) <= 15) reached15 += 1;
-    if (placed.days >= 13 && placed.days <= 15) {
+    if (placed.oldest && placed.days > 16 && daysBetween(placed.oldest, yesterday) <= 16) reached15 += 1;
+    if (placed.days >= 14 && placed.days <= 16) {
       atRisk.push({
         name: plan.name,
         chapter: plan.chapter || "",
         cents: placed.overdueCents,
         currency: plan.currency,
         daysLate: placed.days,
-        movesOn: addDays(placed.oldest, 16),
+        movesOn: addDays(placed.oldest, 17),
       });
     }
   }
