@@ -10,6 +10,8 @@ function percent(part, whole) {
 const CHANNEL_LABELS = {
   upay: "U Pay · UnionBank",
   hitpay_qr: "HitPay QR",
+  hitpay_qr_hosted: "HitPay QR hosted",
+  hitpay_gcash: "HitPay GCash",
   hitpay_online: "HitPay online banking",
   hitpay_card: "HitPay card",
   paynamics: "Paynamics",
@@ -20,14 +22,16 @@ const CHANNEL_LABELS = {
   other: "Other",
 };
 
-const CHANNEL_ORDER = ["upay", "hitpay_qr", "hitpay_online", "hitpay_card", "paynamics", "admin", "comp", "manual", "bank", "other"];
-const BUYER_CHANNELS = new Set(["upay", "hitpay_qr", "hitpay_online", "hitpay_card", "paynamics"]);
+const CHANNEL_ORDER = ["upay", "hitpay_qr", "hitpay_qr_hosted", "hitpay_gcash", "hitpay_online", "hitpay_card", "paynamics", "admin", "comp", "manual", "bank", "other"];
+const BUYER_CHANNELS = new Set(["upay", "hitpay_qr", "hitpay_qr_hosted", "hitpay_gcash", "hitpay_online", "hitpay_card", "paynamics"]);
 
 const KNOWN_METHODS = [
   { channel: "upay", code: "upay:instapay", label: "InstaPay" },
   { channel: "upay", code: "upay:UB Online", label: "UnionBank Online" },
   { channel: "upay", code: "upay:paygate", label: "Other banks" },
   { channel: "hitpay_qr", code: "hitpay:qr", label: "HitPay QR" },
+  { channel: "hitpay_qr_hosted", code: "hitpay:qr_hosted", label: "HitPay QR hosted" },
+  { channel: "hitpay_gcash", code: "hitpay:gcash", label: "HitPay GCash" },
   { channel: "hitpay_online", code: "hitpay:online", label: "HitPay online banking" },
   { channel: "hitpay_card", code: "hitpay:card", label: "HitPay card" },
   { channel: "paynamics", code: "paynamics", label: "Paynamics" },
@@ -35,6 +39,8 @@ const KNOWN_METHODS = [
 
 const DEFAULT_METHOD = {
   hitpay_qr: "hitpay:qr",
+  hitpay_qr_hosted: "hitpay:qr_hosted",
+  hitpay_gcash: "hitpay:gcash",
   hitpay_online: "hitpay:online",
   hitpay_card: "hitpay:card",
   paynamics: "paynamics",
@@ -87,8 +93,18 @@ function classifyPayment(method, detail) {
       label: UPAY_LABELS[method] || titleLabel(method.slice(5)) || "U Pay",
     };
   }
-  if (method === "hitpay:qr" || method === "hitpay:online" || method === "hitpay:card" || method === "admin" || method === "comp" || method === "manual" || method === "bank") {
-    const channel = method === "hitpay:qr" ? "hitpay_qr" : method === "hitpay:online" ? "hitpay_online" : method === "hitpay:card" ? "hitpay_card" : method;
+  if (method === "hitpay:qr" || method === "hitpay:qr_hosted" || method === "hitpay:gcash" || method === "hitpay:online" || method === "hitpay:card" || method === "admin" || method === "comp" || method === "manual" || method === "bank") {
+    const channel = method === "hitpay:qr"
+      ? "hitpay_qr"
+      : method === "hitpay:qr_hosted"
+        ? "hitpay_qr_hosted"
+        : method === "hitpay:gcash"
+          ? "hitpay_gcash"
+          : method === "hitpay:online"
+            ? "hitpay_online"
+            : method === "hitpay:card"
+              ? "hitpay_card"
+              : method;
     return { channel, code: method, label: CHANNEL_LABELS[channel] };
   }
   if (method === "paynamics") {

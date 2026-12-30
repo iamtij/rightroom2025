@@ -19,6 +19,8 @@ const UPAY_METHODS = [
 
 const HITPAY_METHODS = [
   { code: "qr", label: "HitPay QR", channel: "hitpay_qr" },
+  { code: "qr_hosted", label: "HitPay QR hosted", channel: "hitpay_qr_hosted" },
+  { code: "gcash", label: "HitPay GCash", channel: "hitpay_gcash" },
   { code: "online", label: "HitPay online banking", channel: "hitpay_online" },
   { code: "card", label: "HitPay card", channel: "hitpay_card" },
 ];

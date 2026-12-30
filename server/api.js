@@ -83,6 +83,8 @@ function channelLabel(value) {
   if (method) return method.label;
   const labels = {
     qr: "QR Ph",
+    qr_hosted: "QR Ph hosted",
+    gcash: "GCash",
     online: "Online banking",
     instapay: "InstaPay",
     paygate: "Other banks",

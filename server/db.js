@@ -325,7 +325,7 @@ CREATE TABLE IF NOT EXISTS hitpay_payments (
   amount_cents INTEGER NOT NULL,
   currency TEXT NOT NULL,
   fee_cents INTEGER NOT NULL DEFAULT 0,
-  channel TEXT NOT NULL CHECK (channel IN ('qr', 'online', 'card')),
+  channel TEXT NOT NULL CHECK (channel IN ('qr', 'qr_hosted', 'gcash', 'online', 'card')),
   status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'failed', 'expired')),
   gateway_status TEXT,
   qr_code TEXT,
@@ -503,7 +503,9 @@ const SMS_BEFORE = [3, 1, 0];
 
 export function migrateHitpayCardChannel(db) {
   const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hitpay_payments'").get()?.sql || "";
-  if (!sql || sql.includes("'card'")) return;
+  if (!sql || (sql.includes("'card'") && sql.includes("'gcash'") && sql.includes("'qr_hosted'"))) return;
+  const columns = new Set(db.prepare("PRAGMA table_info(hitpay_payments)").all().map((column) => column.name));
+  const payInFull = columns.has("pay_in_full");
   db.pragma("foreign_keys = OFF");
   try {
     db.exec(`
@@ -517,22 +519,23 @@ export function migrateHitpayCardChannel(db) {
         amount_cents INTEGER NOT NULL,
         currency TEXT NOT NULL,
         fee_cents INTEGER NOT NULL DEFAULT 0,
-        channel TEXT NOT NULL CHECK (channel IN ('qr', 'online', 'card')),
+        channel TEXT NOT NULL CHECK (channel IN ('qr', 'qr_hosted', 'gcash', 'online', 'card')),
         status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'failed', 'expired')),
         gateway_status TEXT,
         qr_code TEXT,
         payment_url TEXT,
         expires_at TEXT,
+        pay_in_full INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       INSERT INTO hitpay_payments_next (
         id, registration_id, installment_id, session_id, gateway_ref, amount_cents, currency, fee_cents,
-        channel, status, gateway_status, qr_code, payment_url, expires_at, created_at, updated_at
+        channel, status, gateway_status, qr_code, payment_url, expires_at, pay_in_full, created_at, updated_at
       )
       SELECT
         id, registration_id, installment_id, session_id, gateway_ref, amount_cents, currency, fee_cents,
-        channel, status, gateway_status, qr_code, payment_url, expires_at, created_at, updated_at
+        channel, status, gateway_status, qr_code, payment_url, expires_at, ${payInFull ? "pay_in_full" : "0"}, created_at, updated_at
       FROM hitpay_payments;
       DROP TABLE hitpay_payments;
       ALTER TABLE hitpay_payments_next RENAME TO hitpay_payments;

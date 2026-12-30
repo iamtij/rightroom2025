@@ -12,23 +12,26 @@ const locks = new Set();
 
 const CHANNEL_CODE = {
   qr: "hitpay_qr",
+  qr_hosted: "hitpay_qr_hosted",
+  gcash: "hitpay_gcash",
   online: "hitpay_online",
   card: "hitpay_card",
 };
 
 export function hitpayBuyerChannel(value) {
-  return value === "qr" || value === "online" || value === "card" ? value : "";
+  return value === "qr" || value === "qr_hosted" || value === "gcash" || value === "online" || value === "card" ? value : "";
 }
 
 export function hitpayPaymentMethods(channel) {
-  if (channel === "qr") return ["qrph_netbank"];
+  if (channel === "qr" || channel === "qr_hosted") return ["qrph_netbank"];
+  if (channel === "gcash") return ["gcash"];
   if (channel === "card") return ["card_cybersource"];
   if (channel === "online") return ["upay_online"];
   return [];
 }
 
 function hostedCheckout(channel) {
-  return channel === "online" || channel === "card";
+  return channel === "qr_hosted" || channel === "gcash" || channel === "online" || channel === "card";
 }
 
 export function hitpaySignaturesMatch(rawBody, signature, salt) {

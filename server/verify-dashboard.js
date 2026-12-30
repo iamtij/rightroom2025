@@ -12,6 +12,8 @@ const empty = dashboardStats(db).paymentMethods;
 assert.deepEqual(empty.map((row) => [row.channel, row.currency, row.cents, row.count, row.methods.map((method) => method.label)]), [
   ["upay", "PHP", 0, 0, ["InstaPay", "UnionBank Online", "Other banks"]],
   ["hitpay_qr", "PHP", 0, 0, []],
+  ["hitpay_qr_hosted", "PHP", 0, 0, []],
+  ["hitpay_gcash", "PHP", 0, 0, []],
   ["hitpay_online", "PHP", 0, 0, []],
   ["hitpay_card", "PHP", 0, 0, []],
   ["paynamics", "PHP", 0, 0, []],
@@ -127,6 +129,8 @@ assert.equal(byChannel("admin", "USD").label, "Marked in admin · US dollars");
 assert.deepEqual(methods.map((row) => [row.channel, row.currency]), [
   ["upay", "PHP"],
   ["hitpay_qr", "PHP"],
+  ["hitpay_qr_hosted", "PHP"],
+  ["hitpay_gcash", "PHP"],
   ["hitpay_online", "PHP"],
   ["hitpay_card", "PHP"],
   ["paynamics", "PHP"],

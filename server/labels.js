@@ -6,6 +6,8 @@ const CHANNEL_LABELS = {
   br_landbank_ph: "Landbank",
   gc: "GCash",
   qr: "QR Ph",
+  qr_hosted: "QR Ph hosted",
+  gcash: "GCash",
   online: "Online banking",
   card: "Credit or debit card",
   instapay: "InstaPay",

@@ -10,7 +10,7 @@ import { createRegistration, getEntryPass, recordPayment, resumeTokenMatches } f
 import { upayPublicCheckoutInfo, upaySettlement } from "./upay.js";
 import { buyerPaymentChannels, listPaymentChannels, savePaymentChannels, savePaynamicsMethods, seedPaymentChannels } from "./payment-channels.js";
 import { convenienceFeeCents, paymentCharge, settlementBaseCents } from "./convenience-fee.js";
-import { handleHitpayWebhook, hitpayCentavos, hitpayPaymentMethods, paymentAccepted, repairHitpayMismatches } from "./hitpay.js";
+import { handleHitpayWebhook, hitpayCentavos, hitpayPaymentMethods, paymentAccepted, repairHitpayMismatches, startHitpayPayment } from "./hitpay.js";
 
 delete process.env.ALLOW_TEST_TICKET;
 
@@ -25,7 +25,12 @@ assert.equal(qrChannel().customNote, "");
 assert.equal(qrChannel().note, qrNote);
 assert.equal(qrChannel().enabled, false);
 assert.equal(listPaymentChannels(db).find((item) => item.code === "hitpay_card").enabled, false);
+assert.equal(listPaymentChannels(db).find((item) => item.code === "hitpay_gcash").enabled, false);
+assert.equal(listPaymentChannels(db).find((item) => item.code === "hitpay_qr_hosted").enabled, false);
 assert.deepEqual(hitpayPaymentMethods("card"), ["card_cybersource"]);
+assert.deepEqual(hitpayPaymentMethods("qr"), ["qrph_netbank"]);
+assert.deepEqual(hitpayPaymentMethods("qr_hosted"), ["qrph_netbank"]);
+assert.deepEqual(hitpayPaymentMethods("gcash"), ["gcash"]);
 const legacyHitpay = new Database(":memory:");
 legacyHitpay.exec(`
   CREATE TABLE registrations (id INTEGER PRIMARY KEY);
@@ -62,6 +67,14 @@ legacyHitpay.prepare(`
   INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
   VALUES (1, 1, 'card-session', 100, 'PHP', 'card', 'pending')
 `).run();
+legacyHitpay.prepare(`
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'gcash-session', 100, 'PHP', 'gcash', 'pending')
+`).run();
+legacyHitpay.prepare(`
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'qr-hosted-session', 100, 'PHP', 'qr_hosted', 'pending')
+`).run();
 assert.equal(legacyHitpay.prepare("SELECT channel FROM hitpay_payments WHERE session_id = 'qr-session'").get().channel, "qr");
 legacyHitpay.close();
 process.env.IBMC_ENABLE_HITPAY_CARD = "true";
@@ -73,6 +86,68 @@ assert.equal(
   buyerPaymentChannels(db).find((item) => item.code === "upay").note,
   "UnionBank collects this for GLOBAL REFERRAL MARKETING INC.",
 );
+{
+  const saved = {
+    fetch: global.fetch,
+    key: process.env.HITPAY_API_KEY,
+    base: process.env.HITPAY_API_BASE_URL,
+    origin: process.env.PUBLIC_WEB_URL,
+  };
+  process.env.HITPAY_API_KEY = "test-key";
+  process.env.HITPAY_API_BASE_URL = "https://api.hit-pay.com";
+  process.env.PUBLIC_WEB_URL = "https://ibmcph.com";
+  db.prepare("UPDATE ticket_products SET payments_open = 1 WHERE code = 'first_mover'").run();
+  savePaymentChannels(db, { hitpay_qr: true, hitpay_qr_hosted: true, hitpay_gcash: true });
+  const sent = [];
+  global.fetch = async (_url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (body) sent.push(body);
+    const hosted = Boolean(body?.redirect_url);
+    return new Response(JSON.stringify({
+      id: `gw-create-${sent.length}`,
+      status: "pending",
+      url: hosted ? "https://securecheckout.hit-pay.com/payment-request/test" : undefined,
+      qr_code_data: hosted ? undefined : { qr_code: "00020101021226-test-qr" },
+    }), { status: 201, headers: { "content-type": "application/json" } });
+  };
+  const payer = createRegistration(db, {
+    productCode: "first_mover",
+    paymentPlan: "full",
+    fullName: "Channel Payer",
+    email: "channel-payer@example.com",
+    mobile: "09170000111",
+    registeredOn: "2026-11-12",
+  });
+  const embedded = await startHitpayPayment(db, payer, "qr");
+  assert.equal(embedded.error, undefined);
+  assert.equal(sent[0].generate_qr, true);
+  assert.deepEqual(sent[0].payment_methods, ["qrph_netbank"]);
+  assert.equal(sent[0].redirect_url, undefined);
+  assert.ok(embedded.hitpay.qrDataUrl);
+  assert.equal(embedded.hitpay.paymentUrl, "");
+  const hostedQr = await startHitpayPayment(db, payer, "qr_hosted");
+  assert.equal(hostedQr.error, undefined);
+  assert.equal(sent[1].generate_qr, undefined);
+  assert.deepEqual(sent[1].payment_methods, ["qrph_netbank"]);
+  assert.match(sent[1].redirect_url, /^https:\/\/ibmcph.com\/register\?paySession=/);
+  assert.equal(hostedQr.hitpay.qrDataUrl, "");
+  assert.equal(hostedQr.hitpay.paymentUrl, "https://securecheckout.hit-pay.com/payment-request/test");
+  const gcash = await startHitpayPayment(db, payer, "gcash");
+  assert.equal(gcash.error, undefined);
+  assert.equal(sent[2].generate_qr, undefined);
+  assert.deepEqual(sent[2].payment_methods, ["gcash"]);
+  assert.match(sent[2].redirect_url, /^https:\/\/ibmcph.com\/register\?paySession=/);
+  assert.equal(gcash.hitpay.paymentUrl, "https://securecheckout.hit-pay.com/payment-request/test");
+  savePaymentChannels(db, { hitpay_qr: false, hitpay_qr_hosted: false, hitpay_gcash: false });
+  db.prepare("UPDATE ticket_products SET payments_open = 0 WHERE code = 'first_mover'").run();
+  global.fetch = saved.fetch;
+  if (saved.key === undefined) delete process.env.HITPAY_API_KEY;
+  else process.env.HITPAY_API_KEY = saved.key;
+  if (saved.base === undefined) delete process.env.HITPAY_API_BASE_URL;
+  else process.env.HITPAY_API_BASE_URL = saved.base;
+  if (saved.origin === undefined) delete process.env.PUBLIC_WEB_URL;
+  else process.env.PUBLIC_WEB_URL = saved.origin;
+}
 savePaymentChannels(db, { hitpay_qr: { label: "  QR Ph  " } });
 assert.equal(qrChannel().customLabel, "QR Ph");
 assert.equal(qrChannel().enabled, false);

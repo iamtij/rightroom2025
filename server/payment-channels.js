@@ -14,6 +14,18 @@ export const PAYMENT_CHANNELS = [
     note: "You'll get a QR Ph code on the next screen. Stay on that page if you already paid.",
   },
   {
+    code: "hitpay_qr_hosted",
+    label: "HitPay QR hosted",
+    detail: "QR Ph on HitPay's secure page. Any QR Ph bank or e-wallet can scan it.",
+    note: "You'll continue to HitPay to pay with QR Ph. Coming back here does not by itself mean the payment went through.",
+  },
+  {
+    code: "hitpay_gcash",
+    label: "HitPay GCash",
+    detail: "GCash on HitPay's secure page.",
+    note: "You'll continue to HitPay to pay with GCash. Coming back here does not by itself mean the payment went through.",
+  },
+  {
     code: "hitpay_online",
     label: "HitPay online banking",
     detail: "UnionBank Online on HitPay's secure page.",
@@ -36,6 +48,8 @@ export const PAYMENT_CHANNELS = [
 const DEFAULTS = {
   upay: 1,
   hitpay_qr: 0,
+  hitpay_qr_hosted: 0,
+  hitpay_gcash: 0,
   hitpay_online: 0,
   hitpay_card: 0,
   paynamics: 0,

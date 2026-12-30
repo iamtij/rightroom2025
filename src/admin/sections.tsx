@@ -3741,7 +3741,7 @@ const PaymentSettings = forwardRef<SettingsHandle, { onError: (message: string) 
         </div>
         {hitpayConfigured ? null : (
           <p className="m-0 text-[13px] leading-normal text-[#5C5C63]">
-            HitPay QR and HitPay online banking need HITPAY_API_KEY and HITPAY_SALT on the server before a buyer can be charged.
+            HitPay QR, hosted QR Ph, GCash, online banking, and card need HITPAY_API_KEY and HITPAY_SALT on the server before a buyer can be charged.
           </p>
         )}
         {paynamicsLiveWarning ? (

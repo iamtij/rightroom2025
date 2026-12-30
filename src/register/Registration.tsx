@@ -192,7 +192,7 @@ function readPaynamicsMethods(value: unknown): PaynamicsMethodOption[] {
   });
 }
 
-type PayChannelCode = "upay" | "hitpay_qr" | "hitpay_online" | "hitpay_card" | "paynamics";
+type PayChannelCode = "upay" | "hitpay_qr" | "hitpay_qr_hosted" | "hitpay_gcash" | "hitpay_online" | "hitpay_card" | "paynamics";
 
 type PayChannel = {
   code: PayChannelCode;
@@ -207,7 +207,7 @@ type FeeBearer = "pass" | "shoulder";
 
 type HitpaySession = {
   sessionId: string;
-  channel: "qr" | "online" | "card";
+  channel: "qr" | "qr_hosted" | "gcash" | "online" | "card";
   status: "pending" | "paid" | "failed" | "expired";
   amountCents?: number;
   feeCents?: number;
@@ -230,7 +230,7 @@ type PaynamicsSession = {
 };
 
 function isPayChannel(value: string): value is PayChannelCode {
-  return value === "upay" || value === "hitpay_qr" || value === "hitpay_online" || value === "hitpay_card" || value === "paynamics";
+  return value === "upay" || value === "hitpay_qr" || value === "hitpay_qr_hosted" || value === "hitpay_gcash" || value === "hitpay_online" || value === "hitpay_card" || value === "paynamics";
 }
 
 function safeHitpayUrl(value: string) {
@@ -247,13 +247,15 @@ function safeHitpayUrl(value: string) {
 
 function hitpayApiChannel(code: PayChannelCode) {
   if (code === "hitpay_qr") return "qr";
+  if (code === "hitpay_qr_hosted") return "qr_hosted";
+  if (code === "hitpay_gcash") return "gcash";
   if (code === "hitpay_online") return "online";
   if (code === "hitpay_card") return "card";
   return "";
 }
 
 function hitpayHosted(channel: string) {
-  return channel === "online" || channel === "card";
+  return channel === "qr_hosted" || channel === "gcash" || channel === "online" || channel === "card";
 }
 
 function safePaynamicsUrl(value: string) {
@@ -269,6 +271,8 @@ function safePaynamicsUrl(value: string) {
 function payActionLabel(channel: PayChannelCode | "", amount: string, busy: boolean, paynamicsLabel = "") {
   if (busy) return channel === "upay" || !channel ? "Opening UnionBank" : "Opening payment";
   if (channel === "hitpay_qr") return `Pay with QR · ${amount}`;
+  if (channel === "hitpay_qr_hosted") return `Pay with QR Ph · ${amount}`;
+  if (channel === "hitpay_gcash") return `Pay with GCash · ${amount}`;
   if (channel === "hitpay_online") return `Pay with online banking · ${amount}`;
   if (channel === "hitpay_card") return `Pay with card · ${amount}`;
   if (channel === "paynamics") return `Pay with ${paynamicsLabel || "Paynamics"} · ${amount}`;
@@ -2910,7 +2914,13 @@ function HitpayPending({
   const chargedCents = session.amountCents && session.amountCents > 0 ? session.amountCents : due?.amountCents || 0;
   const feeCents = session.feeCents && session.feeCents > 0 ? session.feeCents : 0;
   const feeNote = feeCents > 0 ? `Includes a ${payFigure(feeCents, record.currency)} convenience fee. ` : "";
-  const title = session.channel === "qr" ? "Pay with QR Ph" : session.channel === "card" ? "Pay with card" : "Pay with online banking";
+  const title = session.channel === "qr" || session.channel === "qr_hosted"
+    ? "Pay with QR Ph"
+    : session.channel === "gcash"
+      ? "Pay with GCash"
+      : session.channel === "card"
+        ? "Pay with card"
+        : "Pay with online banking";
   const qrClosed = session.channel === "qr" && clock.expired && !showRefresh && session.status !== "paid";
   const amountLabel = chargedCents > 0 ? payFigure(chargedCents, record.currency) : "";
   if (returned && session.status === "pending") {
@@ -2940,7 +2950,13 @@ function HitpayPending({
         <div className="flex flex-col gap-2.5">
           {hitpayHosted(session.channel) && checkoutUrl && !clock.expired ? (
             <a href={checkoutUrl} className="block w-full rounded-full bg-[#D0202E] px-4 py-4 text-center text-base font-bold text-white no-underline">
-              {session.channel === "card" ? "Continue to card payment" : "Continue to online banking"}
+              {session.channel === "card"
+                ? "Continue to card payment"
+                : session.channel === "gcash"
+                  ? "Continue to GCash"
+                  : session.channel === "qr_hosted"
+                    ? "Continue to QR Ph"
+                    : "Continue to online banking"}
             </a>
           ) : null}
           <button type="button" className="text-center text-sm font-semibold text-[#A8131F]" onClick={onLater}>I'll finish this later</button>
