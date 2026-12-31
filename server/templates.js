@@ -50,7 +50,7 @@ function shell({ headline, intro, body, action }) {
 </html>`;
 }
 
-const OTP_PREVIEW = "Expires in 10 minutes.";
+const OTP_PREVIEW = "Expires in 30 minutes.";
 
 export function renderOtpEmail({ code, purpose = "registration" }) {
   const lead = purpose === "member"
@@ -59,7 +59,7 @@ export function renderOtpEmail({ code, purpose = "registration" }) {
   const subject = `${code} is your IBMC 2027 code`;
   const text = [
     `${lead} ${code}`,
-    "It expires in 10 minutes. Didn't ask for this? You can ignore this email.",
+    "It expires in 30 minutes. Didn't ask for this? You can ignore this email.",
     "Don't share this code. BNI PH staff will never ask for it.",
     "IBMC 2027 · Hosted by BNI Philippines",
     "Need help? Email helpdesk@bni.ph or visit https://helpdesk.bni.ph",
@@ -84,7 +84,7 @@ export function renderOtpEmail({ code, purpose = "registration" }) {
           <td style="background:#FFFFFF;padding:32px 28px 28px;font-family:Arial,Helvetica,sans-serif;color:#141416;">
             <p style="margin:0 0 20px;font-size:16px;line-height:1.5;color:#2A2A2E;">${escapeHtml(lead)}</p>
             <p style="margin:0 0 20px;font-size:40px;line-height:1;font-weight:bold;letter-spacing:0.12em;color:#141416;font-family:'Courier New',Courier,monospace;">${safeCode}</p>
-            <p style="margin:0 0 20px;font-size:15px;line-height:1.5;color:#2A2A2E;">It expires in 10 minutes.</p>
+            <p style="margin:0 0 20px;font-size:15px;line-height:1.5;color:#2A2A2E;">It expires in 30 minutes.</p>
             <p style="margin:0;padding-top:16px;border-top:1px solid #ECE8E2;font-size:13px;line-height:1.6;color:#5C5C63;">Didn't ask for this? You can ignore this email.<br>Don't share this code. BNI PH staff will never ask for it.</p>
           </td>
         </tr>

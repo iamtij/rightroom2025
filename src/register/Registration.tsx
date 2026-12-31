@@ -493,11 +493,81 @@ function holdCancelled(record: StoredRegistration) {
 
 const STORAGE_KEY = "ibmc2027-registration";
 const RESUME_KEY = "ibmc2027-resume";
+const MANAGE_OTP_KEY = "ibmc2027-manage-otp";
+const MEMBER_OTP_KEY = "ibmc2027-member-otp";
+
+type ManageOtpPending = {
+  query: string;
+  maskedEmail: string;
+  sentAt: number;
+};
+
+type MemberPreview = { firstName: string; chapter: string; maskedEmail: string; requiresOtp: boolean };
+
+type MemberOtpPending = {
+  lookup: string;
+  preview: MemberPreview | null;
+  member: FoundMember | null;
+  otpSentTo: string;
+  editAfterCode: boolean;
+  sentAt: number;
+};
 
 function rememberRegistration(record: { reference?: string; resumeToken?: string } | null) {
   if (!record?.reference || record.reference.startsWith("{")) return;
   localStorage.setItem(STORAGE_KEY, record.reference);
   localStorage.removeItem(RESUME_KEY);
+}
+
+function ownerRegistration(payload: StoredRegistration | null | undefined) {
+  return Boolean(payload?.resumeToken && payload.attendee?.fullName);
+}
+
+function readSessionJson<T>(key: string): T | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionJson(key: string, value: unknown) {
+  sessionStorage.setItem(key, JSON.stringify(value));
+}
+
+function readManageOtpPending() {
+  const pending = readSessionJson<ManageOtpPending>(MANAGE_OTP_KEY);
+  if (!pending?.query || !pending.maskedEmail) return null;
+  return pending;
+}
+
+function writeManageOtpPending(pending: ManageOtpPending) {
+  writeSessionJson(MANAGE_OTP_KEY, pending);
+}
+
+function clearManageOtpPending() {
+  sessionStorage.removeItem(MANAGE_OTP_KEY);
+}
+
+function readMemberOtpPending() {
+  const pending = readSessionJson<MemberOtpPending>(MEMBER_OTP_KEY);
+  if (!pending?.lookup) return null;
+  return pending;
+}
+
+function writeMemberOtpPending(pending: MemberOtpPending) {
+  writeSessionJson(MEMBER_OTP_KEY, pending);
+}
+
+function clearMemberOtpPending() {
+  sessionStorage.removeItem(MEMBER_OTP_KEY);
+}
+
+function remainingResendSeconds(sentAt: number) {
+  if (!sentAt) return 0;
+  return Math.max(0, Math.ceil((sentAt + RESEND_WAIT_SECONDS * 1000 - Date.now()) / 1000));
 }
 
 function resumeHeaders(extra: Record<string, string> = {}, token = "") {
@@ -853,9 +923,10 @@ function useResendCooldown() {
     return () => window.clearInterval(timer);
   }, [cooling]);
 
-  const start = useCallback(() => {
-    endsAt.current = Date.now() + RESEND_WAIT_SECONDS * 1000;
-    setSecondsLeft(RESEND_WAIT_SECONDS);
+  const start = useCallback((waitSeconds = RESEND_WAIT_SECONDS) => {
+    const seconds = Math.max(0, Math.ceil(waitSeconds));
+    endsAt.current = Date.now() + seconds * 1000;
+    setSecondsLeft(seconds);
   }, []);
 
   const reset = useCallback(() => {
@@ -905,18 +976,23 @@ function membershipHoldNote(member: FoundMember, needsCode: boolean) {
 
 function RegistrationWizard() {
   const today = manilaDate();
-  const [step, setStep] = useState<Step>(() => (
-    new URLSearchParams(window.location.search).get("manage") === "1" ? "manage" : "start"
-  ));
+  const pendingMemberOtp = readMemberOtpPending();
+  const pendingManageOtp = readManageOtpPending();
+  const [step, setStep] = useState<Step>(() => {
+    if (new URLSearchParams(window.location.search).get("manage") === "1") return "manage";
+    if (pendingMemberOtp) return "member";
+    if (pendingManageOtp) return "manage";
+    return "start";
+  });
   const [attendee, setAttendee] = useState<Attendee | null>(null);
-  const [lookup, setLookup] = useState("");
+  const [lookup, setLookup] = useState(pendingMemberOtp?.lookup || "");
   const [searching, setSearching] = useState(false);
   const [lookupError, setLookupError] = useState("");
-  const [member, setMember] = useState<FoundMember | null>(null);
-  const [memberPreview, setMemberPreview] = useState<{ firstName: string; chapter: string; maskedEmail: string; requiresOtp: boolean } | null>(null);
-  const editAfterCode = useRef(false);
+  const [member, setMember] = useState<FoundMember | null>(pendingMemberOtp?.member || null);
+  const [memberPreview, setMemberPreview] = useState<MemberPreview | null>(pendingMemberOtp?.preview || null);
+  const editAfterCode = useRef(Boolean(pendingMemberOtp?.editAfterCode));
   const [claimBusy, setClaimBusy] = useState(false);
-  const [otpSentTo, setOtpSentTo] = useState("");
+  const [otpSentTo, setOtpSentTo] = useState(pendingMemberOtp?.otpSentTo || "");
   const [otpCode, setOtpCode] = useState("");
   const [otpError, setOtpError] = useState("");
   const [otpBusy, setOtpBusy] = useState(false);
@@ -1035,10 +1111,32 @@ function RegistrationWizard() {
     if (!reference || reference.startsWith("{")) return;
     fetch(`/api/registrations/${reference}`, { headers: resumeHeaders() })
       .then(async (response) => {
-        if (response.ok) setSaved(await response.json());
+        if (!response.ok) return;
+        const payload = await response.json() as StoredRegistration;
+        if (ownerRegistration(payload)) setSaved(payload);
       })
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (pendingMemberOtp?.sentAt) startResendCooldown(remainingResendSeconds(pendingMemberOtp.sentAt));
+  }, [pendingMemberOtp?.sentAt, startResendCooldown]);
+
+  useEffect(() => {
+    if (step !== "member") return;
+    if (!lookup.trim() && !memberPreview && !member && !otpSentTo) {
+      clearMemberOtpPending();
+      return;
+    }
+    writeMemberOtpPending({
+      lookup,
+      preview: memberPreview,
+      member,
+      otpSentTo,
+      editAfterCode: editAfterCode.current,
+      sentAt: otpSentTo ? (readMemberOtpPending()?.sentAt || Date.now()) : 0,
+    });
+  }, [step, lookup, memberPreview, member, otpSentTo]);
 
   const international = attendee?.international ?? false;
   const tier = useMemo(() => {
@@ -1052,6 +1150,7 @@ function RegistrationWizard() {
     setOtpError("");
     setEditToken("");
     resetResendCooldown();
+    clearMemberOtpPending();
   }
 
   function memberCheckoutAttendee(source: FoundMember): Attendee {
@@ -1112,6 +1211,7 @@ function RegistrationWizard() {
       setOtpSentTo("");
       setMemberPreview(null);
       editAfterCode.current = false;
+      clearMemberOtpPending();
       setStep("manage");
       return;
     }
@@ -1121,6 +1221,7 @@ function RegistrationWizard() {
     setAttendee(memberAttendee(payload.member));
     setOtpSentTo("");
     setMemberPreview(null);
+    clearMemberOtpPending();
     const editing = Boolean(options.editing);
     editAfterCode.current = false;
     if (editing || !payload.member.profileReady) {
@@ -1193,9 +1294,18 @@ function RegistrationWizard() {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not send the code");
-      setOtpSentTo(payload.maskedEmail || "your email");
+      const maskedEmail = payload.maskedEmail || "your email";
+      setOtpSentTo(maskedEmail);
       setOtpCode("");
       startResendCooldown();
+      writeMemberOtpPending({
+        lookup: lookup.trim(),
+        preview: memberPreview,
+        member,
+        otpSentTo: maskedEmail,
+        editAfterCode: editAfterCode.current,
+        sentAt: Date.now(),
+      });
     } catch (error) {
       setOtpError(error instanceof Error ? error.message : "Could not send the code");
     } finally {
@@ -1216,6 +1326,7 @@ function RegistrationWizard() {
       const payload = await response.json();
       if (!response.ok || !payload.member) throw new Error(payload.error || "That code is wrong.");
       resetResendCooldown();
+      clearMemberOtpPending();
       applyMemberAccess(payload, { editing: editAfterCode.current });
     } catch (error) {
       setOtpError(error instanceof Error ? error.message : "That code is wrong.");
@@ -1706,7 +1817,7 @@ function RegistrationWizard() {
           </PrimaryButton>
         ) : null}
       >
-        <button type="button" className="self-start text-sm text-[#A8131F]" onClick={() => setStep("start")}>← Back</button>
+        <button type="button" className="self-start text-sm text-[#A8131F]" onClick={() => { clearMemberOtpPending(); setStep("start"); }}>← Back</button>
         <h1 className="m-0 font-archivo text-[26px] leading-[1.1] font-extrabold">Find your membership</h1>
         <LevNote pose={memberLev.pose} label={memberLev.label}>{memberLev.text}</LevNote>
         <div className="flex gap-2">
@@ -2402,6 +2513,7 @@ function RegistrationWizard() {
         initialRecord={managedRecord}
         openPayOnLoad={resumePay}
         onStart={() => {
+          clearManageOtpPending();
           setManagedRecord(null);
           setResumePay(false);
           setStep("start");
@@ -3386,14 +3498,16 @@ function Manage({
   payReference?: string;
   openPayOnLoad?: boolean;
 }) {
+  const pendingManageOtp = readManageOtpPending();
   const [record, setRecord] = useState<StoredRegistration | null>(initialRecord);
-  const [query, setQuery] = useState(payReference || initialQuery);
+  const [query, setQuery] = useState(payReference || pendingManageOtp?.query || initialQuery);
   const [found, setFound] = useState<{ fullName: string; tierName: string; maskedEmail: string } | null>(null);
   const [lookedUp, setLookedUp] = useState(false);
-  const [maskedEmail, setMaskedEmail] = useState("");
+  const [maskedEmail, setMaskedEmail] = useState(pendingManageOtp?.maskedEmail || "");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(!initialRecord && !payReference);
   const { secondsLeft: resendSeconds, start: startResendCooldown, reset: resetResendCooldown } = useResendCooldown();
   const [method, setMethod] = useState<UpayMethod>("instapay");
   const { channels, channel, setChannel, upayCheckout, paynamicsCheckout, paynamicsMethods, paynamicsChannel, setPaynamicsChannel } = usePaymentChannels();
@@ -3415,6 +3529,7 @@ function Manage({
 
   function openRecord(payload: StoredRegistration, options: { openPay?: boolean } = {}) {
     rememberRegistration(payload);
+    clearManageOtpPending();
     setRecord(payload);
     setBadgeName(payload.attendee?.fullName || "");
     setBadgeCompany(payload.attendee?.business || "");
@@ -3440,7 +3555,7 @@ function Manage({
         const response = await fetch(`/api/registrations/${encodeURIComponent(payReference)}`, { headers: resumeHeaders() });
         if (response.ok) {
           const payload = (await response.json()) as StoredRegistration;
-          if (!stop && payload.resumeToken) {
+          if (!stop && ownerRegistration(payload)) {
             openRecord(payload, { openPay: payIntent });
             return;
           }
@@ -3454,6 +3569,7 @@ function Manage({
         if (!sent.ok) throw new Error("Could not send the code");
         setMaskedEmail("your email");
         startResendCooldown();
+        writeManageOtpPending({ query: payReference, maskedEmail: "your email", sentAt: Date.now() });
       } catch (lookupError) {
         if (!stop) setError(lookupError instanceof Error ? lookupError.message : "Search failed");
       } finally {
@@ -3465,6 +3581,42 @@ function Manage({
     };
   }, [payReference, payIntent, record]);
 
+  useEffect(() => {
+    if (record || payReference) {
+      setRestoring(false);
+      return;
+    }
+    let stop = false;
+    (async () => {
+      try {
+        const reference = localStorage.getItem(STORAGE_KEY);
+        if (reference && !reference.startsWith("{")) {
+          const response = await fetch(`/api/registrations/${encodeURIComponent(reference)}`, { headers: resumeHeaders() });
+          if (response.ok) {
+            const payload = (await response.json()) as StoredRegistration;
+            if (!stop && ownerRegistration(payload)) {
+              openRecord(payload, { openPay: payIntent });
+              return;
+            }
+          }
+        }
+        const pending = readManageOtpPending();
+        if (!stop && pending) {
+          setQuery(pending.query);
+          setMaskedEmail(pending.maskedEmail);
+          startResendCooldown(remainingResendSeconds(pending.sentAt));
+        }
+      } catch {
+        // Keep the lookup form if restore fails.
+      } finally {
+        if (!stop) setRestoring(false);
+      }
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [payIntent, payReference, record, startResendCooldown]);
+
   function resetLookup() {
     setFound(null);
     setLookedUp(false);
@@ -3472,6 +3624,7 @@ function Manage({
     setCode("");
     setError("");
     resetResendCooldown();
+    clearManageOtpPending();
   }
 
   async function findRegistration() {
@@ -3502,6 +3655,7 @@ function Manage({
       if (!response.ok) throw new Error(payload.error || "Could not send the code");
       setMaskedEmail("your email");
       startResendCooldown();
+      writeManageOtpPending({ query: contact, maskedEmail: "your email", sentAt: Date.now() });
     } catch (lookupError) {
       setError(lookupError instanceof Error ? lookupError.message : "Search failed");
     } finally {
@@ -3530,6 +3684,7 @@ function Manage({
       setMaskedEmail("your email");
       setCode("");
       startResendCooldown();
+      writeManageOtpPending({ query: contact, maskedEmail: "your email", sentAt: Date.now() });
     } catch (sendError) {
       setError(sendError instanceof Error ? sendError.message : "Could not send the code");
     } finally {
@@ -3558,6 +3713,14 @@ function Manage({
   }
 
   if (!record) {
+    if (restoring) {
+      return (
+        <Frame hideManage>
+          <h1 className="m-0 font-archivo text-[26px] leading-[1.1] font-extrabold">My registration</h1>
+          <p className="m-0 text-sm text-[#5C5C63]">Opening your registration…</p>
+        </Frame>
+      );
+    }
     return (
       <Frame hideManage>
         <button type="button" className="self-start text-sm text-[#A8131F]" onClick={onStart}>← Back</button>

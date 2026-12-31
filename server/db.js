@@ -276,6 +276,7 @@ CREATE TABLE IF NOT EXISTS member_otps (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL,
   code_hash TEXT NOT NULL,
+  code_enc TEXT,
   expires_at INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -286,6 +287,7 @@ CREATE TABLE IF NOT EXISTS registration_otps (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL,
   code_hash TEXT NOT NULL,
+  code_enc TEXT,
   expires_at INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -628,6 +630,10 @@ function migrate(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_pass_scans_registration ON pass_scans(registration_id, result);
   `);
+  const memberOtpColumns = new Set(db.prepare("PRAGMA table_info(member_otps)").all().map((column) => column.name));
+  if (!memberOtpColumns.has("code_enc")) db.exec("ALTER TABLE member_otps ADD COLUMN code_enc TEXT");
+  const registrationOtpColumns = new Set(db.prepare("PRAGMA table_info(registration_otps)").all().map((column) => column.name));
+  if (!registrationOtpColumns.has("code_enc")) db.exec("ALTER TABLE registration_otps ADD COLUMN code_enc TEXT");
   const adminColumns = new Set(db.prepare("PRAGMA table_info(admin_users)").all().map((column) => column.name));
   if (!adminColumns.has("totp_secret")) db.exec("ALTER TABLE admin_users ADD COLUMN totp_secret TEXT");
   if (!adminColumns.has("totp_enabled")) db.exec("ALTER TABLE admin_users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0");
