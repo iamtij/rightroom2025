@@ -9,7 +9,7 @@ import {
   resolveRegistrationByContact,
 } from "./registrations.js";
 import { LOOKUP_CONTACT_ERROR, parseLookupContact } from "./contact.js";
-import { sendMemberOtp, sendRegistrationOtp } from "./otp.js";
+import { issueRegistrationOtp, sendMemberOtp, sendRegistrationOtp, verifyRegistrationOtp } from "./otp.js";
 
 const VICTIM_MOBILE = "09171234567";
 const VICTIM_KEY = registrationPhoneKey(VICTIM_MOBILE);
@@ -76,6 +76,18 @@ assert.equal(findRegistrationByContact(db, VICTIM_MOBILE)?.email, "victim.active
 const victimOtp = await sendRegistrationOtp(db, VICTIM_MOBILE);
 assert.notEqual(victimOtp.status, 404);
 assert.notEqual(victimOtp.status, 409);
+
+const firstCode = issueRegistrationOtp(db, "victim.active@example.com");
+assert.match(firstCode.code, /^\d{6}$/);
+const stored = db.prepare("SELECT expires_at, created_at, code_enc FROM registration_otps WHERE email = ?").get("victim.active@example.com");
+assert.ok(stored.code_enc);
+assert.ok(stored.expires_at - stored.created_at >= 29 * 60 * 1000);
+assert.equal(issueRegistrationOtp(db, "victim.active@example.com").waited, true);
+db.prepare("UPDATE registration_otps SET created_at = ? WHERE email = ?").run(Date.now() - 61_000, "victim.active@example.com");
+const reused = issueRegistrationOtp(db, "victim.active@example.com");
+assert.equal(reused.reused, true);
+assert.equal(reused.code, firstCode.code);
+assert.equal(verifyRegistrationOtp(db, "victim.active@example.com", firstCode.code).ok, true);
 
 const httpDbPath = `/tmp/ibmc-verify-lookup-http-${process.pid}.sqlite`;
 fs.rmSync(httpDbPath, { force: true });

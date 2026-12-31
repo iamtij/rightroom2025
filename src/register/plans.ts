@@ -215,7 +215,7 @@ export function tierFor(today: string, international: boolean): Tier | null {
   if (today < "2026-11-11") {
     return firstMover("Opens Nov 11", false, "November 11");
   }
-  if (today <= "2026-11-30") return firstMover("until Nov 30", true, null);
+  if (today <= "2026-12-05") return firstMover("until Dec 5", true, null);
   if (today <= "2027-01-31") {
     return {
       code: "early_bird",
@@ -258,7 +258,7 @@ function firstMover(windowLabel: string, onSale: boolean, opensLabel: string | n
     fullCents: 1_200_000,
     installmentCents: 1_300_000,
     windowLabel,
-    nextLabel: "Then Early Bird ₱15,000 from Dec 1 · Regular ₱18,000 from Feb 1",
+    nextLabel: "Then Early Bird ₱15,000 from Dec 6 · Regular ₱18,000 from Feb 1",
     onSale,
     opensLabel,
     rows: FIRST_MOVER_ROWS,

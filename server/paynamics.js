@@ -15,7 +15,7 @@ export {
   railwaySignalsPresent,
 };
 import { reportError } from "./report-error.js";
-import { getRegistration } from "./registrations.js";
+import { getRegistration, payInFullEligible, recordPayInFullFromGateway } from "./registrations.js";
 import { HOLD_EXPIRED_MESSAGE, expireRegistrationHold, refreshHeldRegistration, sessionStartedBeforeHold, settleOpeningPayment } from "./payment-hold.js";
 import { isChannelEnabled, isPaynamicsMethodEnabled, paynamicsMethodByCode } from "./payment-channels.js";
 import { paymentCharge, settlementBaseCents } from "./convenience-fee.js";
@@ -653,16 +653,29 @@ function settlePaynamics(db, row) {
     const current = db.prepare("SELECT * FROM paynamics_payments WHERE id = ?").get(row.id);
     if (!current) return null;
     if (current.status === "paid") return getRegistration(db, current.registration_id);
-    const existing = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(current.request_id);
-    if (!existing) {
-      settleOpeningPayment(db, {
-        registrationId: current.registration_id,
-        installmentId: current.installment_id,
-        amountCents: settlementBaseCents(current),
-        method: "paynamics",
-        externalReference: current.request_id,
-        sessionCreatedAt: current.created_at,
-      });
+    if (current.pay_in_full) {
+      const prefix = `${current.request_id}:`;
+      const existing = db.prepare("SELECT id FROM payments WHERE external_reference LIKE ? LIMIT 1").get(`${prefix}%`);
+      if (!existing) {
+        recordPayInFullFromGateway(db, {
+          registrationId: current.registration_id,
+          amountCents: settlementBaseCents(current),
+          method: "paynamics",
+          externalReference: current.request_id,
+        });
+      }
+    } else {
+      const existing = db.prepare("SELECT id FROM payments WHERE external_reference = ?").get(current.request_id);
+      if (!existing) {
+        settleOpeningPayment(db, {
+          registrationId: current.registration_id,
+          installmentId: current.installment_id,
+          amountCents: settlementBaseCents(current),
+          method: "paynamics",
+          externalReference: current.request_id,
+          sessionCreatedAt: current.created_at,
+        });
+      }
     }
     db.prepare(`
       UPDATE paynamics_payments
@@ -886,7 +899,8 @@ async function queryWorkflowStatus(row) {
   }
 }
 
-export async function startPaynamicsPayment(db, registration, pchannel) {
+export async function startPaynamicsPayment(db, registration, pchannel, options = {}) {
+  const payInFull = Boolean(options.payInFull);
   const selection = paynamicsCheckoutChannel(pchannel);
   if (!selection) return { error: "Choose a Paynamics option.", status: 400, registration };
   if (!isChannelEnabled(db, "paynamics")) return { error: "That payment option is turned off.", status: 400, registration };
@@ -904,18 +918,29 @@ export async function startPaynamicsPayment(db, registration, pchannel) {
     };
   }
   const due = dueInstallment(registration);
-  const baseCents = due ? due.amount_cents - due.amount_paid_cents : 0;
+  if (!due) return { registration, paynamics: null };
+  if (payInFull && !payInFullEligible(registration)) {
+    return { error: "Nothing left to pay in full.", status: 400, registration };
+  }
+  const baseCents = payInFull ? registration.balance_cents : due.amount_cents - due.amount_paid_cents;
   const quote = paymentCharge(db, registration, baseCents, { channel: "paynamics", method: selection.code });
-  if (!due || quote.baseCents <= 0) return { registration, paynamics: null };
-  const lock = `paynamics:${due.id}`;
+  if (quote.baseCents <= 0) return { registration, paynamics: null };
+  const lock = payInFull ? `paynamics:reg:${registration.id}:pif` : `paynamics:${due.id}`;
   if (!hold(lock)) return { error: "Payment is already starting.", status: 409, registration };
   try {
-    const open = db.prepare(`
-      SELECT * FROM paynamics_payments
-      WHERE installment_id = ? AND status = 'pending'
-      ORDER BY id DESC
-      LIMIT 1
-    `).get(due.id);
+    const open = payInFull
+      ? db.prepare(`
+          SELECT * FROM paynamics_payments
+          WHERE registration_id = ? AND pay_in_full = 1 AND status = 'pending'
+          ORDER BY id DESC
+          LIMIT 1
+        `).get(registration.id)
+      : db.prepare(`
+          SELECT * FROM paynamics_payments
+          WHERE installment_id = ? AND status = 'pending' AND pay_in_full = 0
+          ORDER BY id DESC
+          LIMIT 1
+        `).get(due.id);
     if (open) {
       const expires = Date.parse(open.expires_at || "");
       const sameMethod = String(open.payment_channel || "") === selection.code;
@@ -963,8 +988,8 @@ export async function startPaynamicsPayment(db, registration, pchannel) {
     const insert = db.prepare(`
       INSERT INTO paynamics_payments (
         registration_id, installment_id, request_id, gateway_response_id, amount_cents, fee_cents, currency, status,
-        gateway_response_code, gateway_message, payment_channel, payment_url, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 'PHP', ?, ?, ?, ?, ?, ?)
+        gateway_response_code, gateway_message, payment_channel, payment_url, expires_at, pay_in_full
+      ) VALUES (?, ?, ?, ?, ?, ?, 'PHP', ?, ?, ?, ?, ?, ?, ?)
     `);
     const result = insert.run(
       registration.id,
@@ -979,6 +1004,7 @@ export async function startPaynamicsPayment(db, registration, pchannel) {
       selection.code,
       paymentUrl || null,
       expiresAt(),
+      payInFull ? 1 : 0,
     );
     const saved = db.prepare("SELECT * FROM paynamics_payments WHERE id = ?").get(result.lastInsertRowid);
     if (failed) {

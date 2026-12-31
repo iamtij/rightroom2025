@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 
 const LOCAL_TIERS = [
-  ["First Mover", "Nov 11–30, 2026", "₱12,000", "₱13,000"],
-  ["Early Bird", "Dec 1, 2026 – Jan 31, 2027", "₱15,000", "₱16,000"],
+  ["First Mover", "Nov 11 – Dec 5, 2026", "₱12,000", "₱13,000"],
+  ["Early Bird", "Dec 6, 2026 – Jan 31, 2027", "₱15,000", "₱16,000"],
   ["Regular", "Feb 1 – May 31, 2027", "₱18,000", "Paid once"],
 ];
 
@@ -146,7 +146,7 @@ export default function Terms() {
         <section id="refunds" className="flex scroll-mt-28 flex-col gap-3">
           <h2 className="m-0 font-archivo text-[28px] font-extrabold">Refunds</h2>
           <p className="m-0 text-base leading-relaxed text-[#3A3A40]">
-            Payments already made are kept. Installment payments must be made on or before each due date. If an installment remains unpaid 15 days after its due date, the installment plan ends and the registration moves to the Regular rate of <Price text="₱18,000" />. All payments already made are credited toward the Regular rate. The remaining balance must be paid in full on or before May 31, 2027.
+            Payments already made are kept. Installment payments must be made on or before each due date. The cutoff day still counts: for a December 15 First Mover payment, that last day is December 31. If the installment is still unpaid after the cutoff, the installment plan stops and the registration moves to the Regular rate of <Price text="₱18,000" />. All payments already made are credited toward the Regular rate. The remaining balance must be paid in full on or before May 31, 2027.
           </p>
         </section>
 

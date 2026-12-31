@@ -6,6 +6,7 @@ import { seedPaymentChannels } from "./payment-channels.js";
 import { ENTRY_PASS_BODY, ENTRY_PASS_SUBJECT, INSTALLMENT_REMINDER_BODY, INSTALLMENT_REMINDER_SUBJECT } from "./templates.js";
 import { stagingTestRegistrationAllowed } from "./staging-early-payments.js";
 import { ibmcDeploymentEnv, railwayDeploymentClass } from "./deployment-identity.js";
+import { syncAudienceTags } from "./messaging.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -64,6 +65,14 @@ CREATE TABLE IF NOT EXISTS registrations (
   fully_paid_at TEXT,
   payment_hold_until TEXT,
   payment_hold_cancelled_at TEXT,
+  gold_club INTEGER NOT NULL DEFAULT 0 CHECK (gold_club IN (0, 1)),
+  gold_reward_at TEXT,
+  gold_reward_current TEXT,
+  gold_reward_status TEXT,
+  gold_list_cents INTEGER,
+  gold_discount_cents INTEGER,
+  refund_due INTEGER NOT NULL DEFAULT 0 CHECK (refund_due IN (0, 1)),
+  refund_amount_cents INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -92,6 +101,7 @@ CREATE TABLE IF NOT EXISTS registration_installments (
   due_on TEXT NOT NULL,
   days_after INTEGER,
   amount_cents INTEGER NOT NULL,
+  list_amount_cents INTEGER,
   amount_paid_cents INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'due' CHECK (status IN ('due', 'paid', 'waived')),
   paid_at TEXT,
@@ -106,7 +116,9 @@ CREATE TABLE IF NOT EXISTS payments (
   currency TEXT NOT NULL,
   method TEXT,
   external_reference TEXT,
+  notes TEXT,
   admin_user_id INTEGER,
+  share_reference INTEGER NOT NULL DEFAULT 0,
   recorded_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -251,6 +263,10 @@ CREATE TABLE IF NOT EXISTS members (
   reg_status TEXT NOT NULL DEFAULT 'updated' CHECK (reg_status IN ('updated', 'delayed', 'cancelled')),
   country TEXT,
   gold_club INTEGER NOT NULL DEFAULT 0 CHECK (gold_club IN (0, 1)),
+  sponsors_2026 INTEGER,
+  sponsors_aug_dec_2026 INTEGER,
+  sponsor_data_as_of TEXT,
+  gold_reward TEXT,
   registered_at TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -260,6 +276,7 @@ CREATE TABLE IF NOT EXISTS member_otps (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL,
   code_hash TEXT NOT NULL,
+  code_enc TEXT,
   expires_at INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -270,6 +287,7 @@ CREATE TABLE IF NOT EXISTS registration_otps (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL,
   code_hash TEXT NOT NULL,
+  code_enc TEXT,
   expires_at INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -309,7 +327,7 @@ CREATE TABLE IF NOT EXISTS hitpay_payments (
   amount_cents INTEGER NOT NULL,
   currency TEXT NOT NULL,
   fee_cents INTEGER NOT NULL DEFAULT 0,
-  channel TEXT NOT NULL CHECK (channel IN ('qr', 'online')),
+  channel TEXT NOT NULL CHECK (channel IN ('qr', 'qr_hosted', 'gcash', 'online', 'card')),
   status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'failed', 'expired')),
   gateway_status TEXT,
   qr_code TEXT,
@@ -358,7 +376,7 @@ CREATE TABLE IF NOT EXISTS pass_scans (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_pass_scans_registration ON pass_scans(registration_id, result);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL AND share_reference = 0;
 
 CREATE TABLE IF NOT EXISTS rate_hits (
   id INTEGER PRIMARY KEY,
@@ -388,6 +406,21 @@ CREATE TABLE IF NOT EXISTS comp_requests (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS remittances (
+  id INTEGER PRIMARY KEY,
+  remitted_on TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  type_code TEXT NOT NULL DEFAULT '',
+  bank_name TEXT NOT NULL DEFAULT '',
+  bank_account TEXT NOT NULL DEFAULT '',
+  reference TEXT,
+  notes TEXT,
+  admin_user_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_remittances_type ON remittances(type_code, remitted_on);
 `;
 
 const PRODUCTS = [
@@ -399,7 +432,7 @@ const PRODUCTS = [
     fullPrice: 1_200_000,
     installmentTotal: 1_300_000,
     salesStart: "2026-11-11",
-    salesEnd: "2026-11-30",
+    salesEnd: "2026-12-05",
     allowsInstallment: 1,
     plan: [
       ["on_registration", null, 100_000],
@@ -418,7 +451,7 @@ const PRODUCTS = [
     currency: "PHP",
     fullPrice: 1_500_000,
     installmentTotal: 1_600_000,
-    salesStart: "2026-12-01",
+    salesStart: "2026-12-06",
     salesEnd: "2027-01-31",
     allowsInstallment: 1,
     plan: [
@@ -469,6 +502,52 @@ const PRODUCTS = [
 
 const EMAIL_BEFORE = [7, 3, 1, 0];
 const SMS_BEFORE = [3, 1, 0];
+
+export function migrateHitpayCardChannel(db) {
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hitpay_payments'").get()?.sql || "";
+  if (!sql || (sql.includes("'card'") && sql.includes("'gcash'") && sql.includes("'qr_hosted'"))) return;
+  const columns = new Set(db.prepare("PRAGMA table_info(hitpay_payments)").all().map((column) => column.name));
+  const payInFull = columns.has("pay_in_full");
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.exec(`
+      DROP TABLE IF EXISTS hitpay_payments_next;
+      CREATE TABLE hitpay_payments_next (
+        id INTEGER PRIMARY KEY,
+        registration_id INTEGER NOT NULL REFERENCES registrations(id),
+        installment_id INTEGER NOT NULL REFERENCES registration_installments(id),
+        session_id TEXT NOT NULL UNIQUE,
+        gateway_ref TEXT,
+        amount_cents INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        fee_cents INTEGER NOT NULL DEFAULT 0,
+        channel TEXT NOT NULL CHECK (channel IN ('qr', 'qr_hosted', 'gcash', 'online', 'card')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'failed', 'expired')),
+        gateway_status TEXT,
+        qr_code TEXT,
+        payment_url TEXT,
+        expires_at TEXT,
+        pay_in_full INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO hitpay_payments_next (
+        id, registration_id, installment_id, session_id, gateway_ref, amount_cents, currency, fee_cents,
+        channel, status, gateway_status, qr_code, payment_url, expires_at, pay_in_full, created_at, updated_at
+      )
+      SELECT
+        id, registration_id, installment_id, session_id, gateway_ref, amount_cents, currency, fee_cents,
+        channel, status, gateway_status, qr_code, payment_url, expires_at, ${payInFull ? "pay_in_full" : "0"}, created_at, updated_at
+      FROM hitpay_payments;
+      DROP TABLE hitpay_payments;
+      ALTER TABLE hitpay_payments_next RENAME TO hitpay_payments;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_hitpay_gateway ON hitpay_payments(gateway_ref) WHERE gateway_ref IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_hitpay_installment ON hitpay_payments(installment_id, channel, status);
+    `);
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+}
 
 export function openDatabase(file = process.env.IBMC_DB_PATH) {
   const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH;
@@ -529,6 +608,12 @@ function migrate(db) {
   if (!paymentColumns.has("admin_user_id")) {
     db.exec("ALTER TABLE payments ADD COLUMN admin_user_id INTEGER");
   }
+  if (!paymentColumns.has("notes")) {
+    db.exec("ALTER TABLE payments ADD COLUMN notes TEXT");
+  }
+  if (!paymentColumns.has("share_reference")) {
+    db.exec("ALTER TABLE payments ADD COLUMN share_reference INTEGER NOT NULL DEFAULT 0");
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS admin_sessions (
       id TEXT PRIMARY KEY,
@@ -545,6 +630,10 @@ function migrate(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_pass_scans_registration ON pass_scans(registration_id, result);
   `);
+  const memberOtpColumns = new Set(db.prepare("PRAGMA table_info(member_otps)").all().map((column) => column.name));
+  if (!memberOtpColumns.has("code_enc")) db.exec("ALTER TABLE member_otps ADD COLUMN code_enc TEXT");
+  const registrationOtpColumns = new Set(db.prepare("PRAGMA table_info(registration_otps)").all().map((column) => column.name));
+  if (!registrationOtpColumns.has("code_enc")) db.exec("ALTER TABLE registration_otps ADD COLUMN code_enc TEXT");
   const adminColumns = new Set(db.prepare("PRAGMA table_info(admin_users)").all().map((column) => column.name));
   if (!adminColumns.has("totp_secret")) db.exec("ALTER TABLE admin_users ADD COLUMN totp_secret TEXT");
   if (!adminColumns.has("totp_enabled")) db.exec("ALTER TABLE admin_users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0");
@@ -553,10 +642,34 @@ function migrate(db) {
   if (!registrationColumns.has("phone_key")) db.exec("ALTER TABLE registrations ADD COLUMN phone_key TEXT");
   const memberColumns = new Set(db.prepare("PRAGMA table_info(members)").all().map((column) => column.name));
   if (!memberColumns.has("phone_key")) db.exec("ALTER TABLE members ADD COLUMN phone_key TEXT");
+  if (!memberColumns.has("sponsors_2026")) db.exec("ALTER TABLE members ADD COLUMN sponsors_2026 INTEGER");
+  if (!memberColumns.has("sponsors_aug_dec_2026")) db.exec("ALTER TABLE members ADD COLUMN sponsors_aug_dec_2026 INTEGER");
+  if (!memberColumns.has("sponsor_data_as_of")) db.exec("ALTER TABLE members ADD COLUMN sponsor_data_as_of TEXT");
+  if (!memberColumns.has("gold_reward")) db.exec("ALTER TABLE members ADD COLUMN gold_reward TEXT");
+  if (!memberColumns.has("training_role")) db.exec("ALTER TABLE members ADD COLUMN training_role TEXT");
+  const registrationRewardColumns = [
+    ["gold_club", "INTEGER NOT NULL DEFAULT 0"],
+    ["gold_reward_at", "TEXT"],
+    ["gold_reward_current", "TEXT"],
+    ["gold_reward_status", "TEXT"],
+    ["gold_list_cents", "INTEGER"],
+    ["gold_discount_cents", "INTEGER"],
+    ["training_role", "TEXT"],
+    ["training_rate_cents", "INTEGER"],
+    ["applied_rate", "TEXT"],
+    ["refund_due", "INTEGER NOT NULL DEFAULT 0"],
+    ["refund_amount_cents", "INTEGER NOT NULL DEFAULT 0"],
+  ];
+  for (const [name, type] of registrationRewardColumns) {
+    if (!registrationColumns.has(name)) db.exec(`ALTER TABLE registrations ADD COLUMN ${name} ${type}`);
+  }
+  const installmentColumns = new Set(db.prepare("PRAGMA table_info(registration_installments)").all().map((column) => column.name));
+  if (!installmentColumns.has("list_amount_cents")) db.exec("ALTER TABLE registration_installments ADD COLUMN list_amount_cents INTEGER");
   backfillPhoneKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_members_phone ON members(phone_key)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_registrations_phone ON registrations(phone_key)");
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL");
+  db.exec("DROP INDEX IF EXISTS idx_payments_external");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments(external_reference) WHERE external_reference IS NOT NULL AND share_reference = 0");
   db.exec(`
     CREATE TABLE IF NOT EXISTS rate_hits (
       id INTEGER PRIMARY KEY,
@@ -622,6 +735,19 @@ function migrate(db) {
     const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name));
     if (columns.size && !columns.has("fee_cents")) db.exec(`ALTER TABLE ${table} ADD COLUMN fee_cents INTEGER NOT NULL DEFAULT 0`);
   }
+  const remittanceColumns = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'remittances'").get()
+      ? db.prepare("PRAGMA table_info(remittances)").all().map((column) => column.name)
+      : [],
+  );
+  if (remittanceColumns.size && !remittanceColumns.has("bank_name")) {
+    db.exec("ALTER TABLE remittances ADD COLUMN bank_name TEXT NOT NULL DEFAULT ''");
+  }
+  if (remittanceColumns.size && !remittanceColumns.has("bank_account")) {
+    db.exec("ALTER TABLE remittances ADD COLUMN bank_account TEXT NOT NULL DEFAULT ''");
+  }
+  migrateHitpayCardChannel(db);
+  migrateFirstMoverExtension(db);
   const paynamicsColumns = new Set(
     db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'paynamics_payments'").get()
       ? db.prepare("PRAGMA table_info(paynamics_payments)").all().map((column) => column.name)
@@ -633,8 +759,101 @@ function migrate(db) {
   if (paynamicsColumns.size && !paynamicsColumns.has("untrusted_inbound_json")) {
     db.exec("ALTER TABLE paynamics_payments ADD COLUMN untrusted_inbound_json TEXT");
   }
+  for (const table of ["hitpay_payments", "paynamics_payments", "upay_payments"]) {
+    const gatewayColumns = new Set(
+      db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table)
+        ? db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name)
+        : [],
+    );
+    if (gatewayColumns.size && !gatewayColumns.has("pay_in_full")) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN pay_in_full INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_registrations_resume ON registrations(resume_token) WHERE resume_token IS NOT NULL");
   migrateBuiltinMessages(db);
+  migrateMessagingTables(db);
+  try {
+    syncAudienceTags(db);
+  } catch (error) {
+    console.error("[messaging] audience tag sync failed", error);
+  }
+}
+
+function migrateMessagingTables(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS message_tags (
+      id INTEGER PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#A8131F',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS member_tag_assignments (
+      member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      tag_id INTEGER NOT NULL REFERENCES message_tags(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (member_id, tag_id)
+    );
+    CREATE TABLE IF NOT EXISTS registration_tag_assignments (
+      registration_id INTEGER NOT NULL REFERENCES registrations(id) ON DELETE CASCADE,
+      tag_id INTEGER NOT NULL REFERENCES message_tags(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (registration_id, tag_id)
+    );
+    CREATE TABLE IF NOT EXISTS message_groups (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      sources TEXT NOT NULL DEFAULT 'both' CHECK (sources IN ('members', 'registrations', 'both')),
+      tag_ids TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS message_blasts (
+      id INTEGER PRIMARY KEY,
+      channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+      group_id INTEGER REFERENCES message_groups(id) ON DELETE SET NULL,
+      audience_json TEXT NOT NULL,
+      template_id INTEGER REFERENCES message_templates(id) ON DELETE SET NULL,
+      subject TEXT,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sending', 'completed', 'failed')),
+      total INTEGER NOT NULL DEFAULT 0,
+      sent INTEGER NOT NULL DEFAULT 0,
+      failed INTEGER NOT NULL DEFAULT 0,
+      skipped INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER,
+      error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      started_at TEXT,
+      completed_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS message_blast_deliveries (
+      id INTEGER PRIMARY KEY,
+      blast_id INTEGER NOT NULL REFERENCES message_blasts(id) ON DELETE CASCADE,
+      source TEXT NOT NULL CHECK (source IN ('member', 'registration')),
+      source_id INTEGER NOT NULL,
+      full_name TEXT,
+      contact TEXT,
+      contact_key TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed', 'skipped')),
+      provider_id TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      sent_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_member_tag_assignments_tag ON member_tag_assignments(tag_id);
+    CREATE INDEX IF NOT EXISTS idx_registration_tag_assignments_tag ON registration_tag_assignments(tag_id);
+    CREATE INDEX IF NOT EXISTS idx_message_blast_deliveries_blast ON message_blast_deliveries(blast_id, status);
+    CREATE INDEX IF NOT EXISTS idx_message_blasts_created ON message_blasts(created_at DESC);
+  `);
+}
+
+// First Mover extended to Dec 5, 2026 (PHT); Early Bird opens Dec 6. Seed only runs on an
+// empty DB, so move the existing rows. Guarded on the old values so a later admin edit wins.
+export function migrateFirstMoverExtension(db) {
+  db.prepare("UPDATE ticket_products SET sales_end = '2026-12-05' WHERE code = 'first_mover' AND sales_end = '2026-11-30'").run();
+  db.prepare("UPDATE ticket_products SET sales_start = '2026-12-06' WHERE code = 'early_bird' AND sales_start = '2026-12-01'").run();
 }
 
 function migrateFeePercentScale(db) {
@@ -945,7 +1164,7 @@ function seed(db) {
 
 export function registrationBalance(db, registrationId) {
   const row = db.prepare(`
-    SELECT COALESCE(SUM(amount_cents - amount_paid_cents), 0) AS balance
+    SELECT COALESCE(SUM(MAX(0, amount_cents - amount_paid_cents)), 0) AS balance
     FROM registration_installments
     WHERE registration_id = ? AND status != 'waived'
   `).get(registrationId);

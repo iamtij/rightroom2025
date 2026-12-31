@@ -3,7 +3,10 @@ import FaqList from "./FaqList.tsx";
 import StoryReel from "./StoryReel.tsx";
 
 const FIRST_MOVER_OPENS = new Date("2026-11-11T00:00:00+08:00");
-const FIRST_MOVER_ENDS = new Date("2026-12-01T00:00:00+08:00");
+const FIRST_MOVER_ENDS = new Date("2026-12-06T00:00:00+08:00");
+const EARLY_BIRD_ENDS = new Date("2027-02-01T00:00:00+08:00");
+const REGULAR_ENDS = new Date("2027-06-01T00:00:00+08:00");
+const EVENT_DATE = new Date("2027-06-16T00:00:00+08:00");
 const CHAPTER_FINDER = "https://growwithbniph.com/";
 
 const STORIES = [
@@ -196,18 +199,61 @@ function remaining(target: Date, now: Date) {
   };
 }
 
-function firstMoverPhase(now: Date) {
+function salePhase(now: Date) {
   if (now < FIRST_MOVER_OPENS) return "before" as const;
-  if (now < FIRST_MOVER_ENDS) return "live" as const;
-  return "ended" as const;
+  if (now < FIRST_MOVER_ENDS) return "first_mover" as const;
+  if (now < EARLY_BIRD_ENDS) return "early_bird" as const;
+  if (now < REGULAR_ENDS) return "regular" as const;
+  return "closed" as const;
 }
 
-function FirstMoverTimer({ now }: { now: Date }) {
-  const phase = firstMoverPhase(now);
-  const left = remaining(phase === "before" ? FIRST_MOVER_OPENS : FIRST_MOVER_ENDS, now);
-  if (phase === "ended") {
+function elapsedShare(now: Date, start: Date, end: Date) {
+  const span = end.getTime() - start.getTime();
+  if (span <= 0) return 100;
+  return Math.min(100, Math.max(0, ((now.getTime() - start.getTime()) / span) * 100));
+}
+
+function priceTrack(now: Date) {
+  const phase = salePhase(now);
+  if (phase === "before" || phase === "first_mover") {
+    return {
+      fill: phase === "before" ? 0 : Math.max(4, elapsedShare(now, FIRST_MOVER_OPENS, EVENT_DATE)),
+      marks: [
+        { text: "Nov 11 · ₱12,000", current: true },
+        { text: "Dec 6 · ₱15,000", current: false },
+        { text: "Feb 1 · ₱18,000", current: false },
+        { text: "Jun 16 · Event", current: false },
+      ],
+    };
+  }
+  if (phase === "early_bird") {
+    return {
+      fill: Math.max(4, elapsedShare(now, FIRST_MOVER_ENDS, EVENT_DATE)),
+      marks: [
+        { text: "Dec 6 · ₱15,000", current: true },
+        { text: "Feb 1 · ₱18,000", current: false },
+        { text: "Jun 16 · Event", current: false },
+      ],
+    };
+  }
+  if (phase === "regular") {
+    return {
+      fill: Math.max(4, elapsedShare(now, EARLY_BIRD_ENDS, EVENT_DATE)),
+      marks: [
+        { text: "Feb 1 · ₱18,000", current: true },
+        { text: "Jun 16 · Event", current: false },
+      ],
+    };
+  }
+  return { fill: 100, marks: [{ text: "Jun 16 · Event", current: true }] };
+}
+
+function WindowTimer({ now, opens, ends }: { now: Date; opens: Date; ends: Date }) {
+  if (now >= ends) {
     return <p className="m-0 text-sm font-semibold text-[#5C5C63]">Ended at midnight</p>;
   }
+  const before = now < opens;
+  const left = remaining(before ? opens : ends, now);
   const units = [
     ["Days", left.days],
     ["Hrs", left.hours],
@@ -217,7 +263,7 @@ function FirstMoverTimer({ now }: { now: Date }) {
   return (
     <div aria-live="polite">
       <p className="m-0 text-[11px] font-bold uppercase tracking-[0.14em] text-[#A8131F]">
-        {phase === "before" ? "Opens in" : "Ends at midnight in"}
+        {before ? "Opens in" : "Ends at midnight in"}
       </p>
       <div className="mt-2 grid grid-cols-4 gap-2">
         {units.map(([label, value]) => (
@@ -228,6 +274,21 @@ function FirstMoverTimer({ now }: { now: Date }) {
         ))}
       </div>
     </div>
+  );
+}
+
+function TierCta({ active, ended }: { active: boolean; ended: boolean }) {
+  if (active) {
+    return (
+      <a href="/register" className="mt-auto rounded-full bg-[#D0202E] px-5 py-[15px] text-center text-base font-semibold text-white no-underline">
+        Register
+      </a>
+    );
+  }
+  return (
+    <span className="mt-auto rounded-full border border-[#D9D5CF] px-5 py-[15px] text-center text-base font-semibold text-[#5C5C63]">
+      {ended ? "Ended" : "Opens later"}
+    </span>
   );
 }
 
@@ -471,7 +532,6 @@ function BeforeAfter() {
   );
 }
 
-const SHOW_MOVING_AMPLIFY = false;
 const AMPLIFY_LINES = ["Your Impact", "Relationships", "Your Business", "Your Influence", "as a Team", "Together"];
 
 function AmplifyCycle() {
@@ -536,7 +596,46 @@ function AmplifyCycle() {
 
 export default function AmplifyHome() {
   const now = useNow();
-  const phase = firstMoverPhase(now);
+  const phase = salePhase(now);
+  const track = priceTrack(now);
+  const firstMoverActive = phase === "before" || phase === "first_mover";
+  const earlyBirdActive = phase === "early_bird";
+  const regularActive = phase === "regular";
+  const liveOffer = earlyBirdActive
+    ? {
+        name: "Early Bird",
+        price: "₱15,000",
+        note: "or ₱16,000 in installments, from ₱4,000 to secure your slot",
+        headline: "Early Bird pricing ends January 31. After that, the price only goes up.",
+        body: "First Mover has closed. Early Bird is ₱15,000 through January 31.",
+        cta: "Lock in ₱15,000",
+      }
+    : regularActive
+      ? {
+          name: "Regular",
+          price: "₱18,000",
+          note: "One payment. Regular has no installment plan.",
+          headline: "Regular pricing is open through May 31.",
+          body: "Early Bird has closed. Regular is ₱18,000, paid once.",
+          cta: "Register at ₱18,000",
+        }
+      : phase === "closed"
+        ? {
+            name: "Registration closed",
+            price: "Closed",
+            note: "Ticket sales ended May 31.",
+            headline: "Registration closed on May 31.",
+            body: "IBMC 2027 ticket sales have ended.",
+            cta: "Registration closed",
+          }
+        : {
+          name: "First Mover",
+          price: "₱12,000",
+          note: "or ₱13,000 in installments, from ₱1,000 to secure your slot",
+          headline: "First Mover pricing ends December 5. After that, the price only goes up.",
+          body: "The future isn't waiting — and neither is First Mover pricing. Be in the room while this price is still open.",
+          cta: "Lock in ₱12,000",
+        };
 
   return (
     <div className="scroll-wrapper scroll-smooth bg-[#0E0E10] font-sans text-[#F6F4F1]">
@@ -565,16 +664,15 @@ export default function AmplifyHome() {
             IBMC 2027 · International Business Matching Conference · BNI Philippines
           </p>
           <h1 className="m-0 w-full py-6">
-            {/* Temporary lockup until the AMPLIFY logo launches in January. */}
             <img
-              src="/assets/ibmc-2027-logo.png?v=3"
-              alt="IBMC 2027"
-              width={944}
-              height={263}
-              className="mx-auto block h-auto w-full max-w-[780px]"
+              src="/assets/amplify-logo-white.png"
+              alt="AMPLIFY"
+              width={904}
+              height={132}
+              className="mx-auto block h-auto w-full max-w-[900px]"
             />
           </h1>
-          {SHOW_MOVING_AMPLIFY && <AmplifyCycle />}
+          <AmplifyCycle />
           <p className="m-0 text-[clamp(16px,1.6vw,20px)] text-[#C8C8C8]">
             June 16–17, 2027 · Newport Performing Arts Theater, Pasay City
           </p>
@@ -785,13 +883,13 @@ export default function AmplifyHome() {
       <section className="flex flex-col items-center justify-center gap-[26px] bg-[#0E0E10] px-4 py-20 text-center text-[#F6F4F1] sm:px-8 lg:px-24 lg:py-[90px]">
         <Waveform bars={STAKES_BARS} height={64} className="w-full max-w-[720px] justify-center" />
         <h2 className="m-0 max-w-[900px] font-archivo text-[clamp(32px,4vw,54px)] font-extrabold leading-[1.08]">
-          First Mover pricing ends November 30. After that, the price only goes up.
+          {liveOffer.headline}
         </h2>
         <p className="m-0 max-w-[600px] text-lg leading-relaxed text-[#C9C7C2]">
-          The future isn't waiting — and neither is First Mover pricing. Be in the room while this price is still open.
+          {liveOffer.body}
         </p>
         <a href="/register" className="rounded-full bg-[#D0202E] px-[30px] py-4 text-base font-semibold text-white no-underline">
-          Lock in ₱12,000
+          {liveOffer.cta}
         </a>
       </section>
 
@@ -815,36 +913,35 @@ export default function AmplifyHome() {
           </ul>
           <div className="flex flex-[1_1_280px] flex-col justify-center gap-2.5">
             <p className="m-0 font-archivo text-[26px] font-extrabold leading-tight text-white">One good referral can pay for your seat.</p>
-            <span className="mt-3.5 text-[13px] font-bold uppercase tracking-[0.14em] text-[#FF4D5A]">First Mover</span>
-            <Price text="₱12,000" className="font-archivo text-[60px] font-black leading-none font-wide text-white" />
-            <span className="text-[15px] text-[#C9C7C2]">or ₱13,000 in installments, from ₱1,000 to secure your slot</span>
+            <span className="mt-3.5 text-[13px] font-bold uppercase tracking-[0.14em] text-[#FF4D5A]">{liveOffer.name}</span>
+            <Price text={liveOffer.price} className="font-archivo text-[60px] font-black leading-none font-wide text-white" />
+            <span className="text-[15px] text-[#C9C7C2]">{liveOffer.note}</span>
           </div>
         </div>
 
         <h3 className="m-0 mt-3 font-archivo text-[28px] font-extrabold">The earlier you join, the less you pay.</h3>
         <div className="flex flex-col gap-2.5">
           <div aria-hidden="true" className="flex h-2.5 overflow-hidden rounded-full bg-[#E4E1DC]">
-            <span className="w-[12%] bg-[#D0202E]" />
+            <span className="h-full shrink-0 bg-[#D0202E]" style={{ width: `${track.fill}%` }} />
           </div>
           <div className="flex flex-wrap justify-between gap-x-4 gap-y-1.5 text-[13px] text-[#5C5C63]">
-            <span>Nov 11 · ₱12,000</span>
-            <span>Dec 1 · ₱15,000</span>
-            <span>Feb 1 · ₱18,000</span>
-            <span>Jun 16 · Event</span>
+            {track.marks.map((mark) => (
+              <Price key={mark.text} text={mark.text} className={mark.current ? "font-bold text-[#141416]" : ""} />
+            ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 items-start gap-5 sm:grid-cols-2 xl:grid-cols-3">
-          <article className="flex flex-col overflow-hidden rounded-[18px] border-2 border-[#D0202E]">
+        <div className={`grid grid-cols-1 items-start gap-5 sm:grid-cols-2 ${firstMoverActive ? "xl:grid-cols-3" : ""}`}>
+          {firstMoverActive ? <article className="flex flex-col overflow-hidden rounded-[18px] border-2 border-[#D0202E]">
             <div className="flex flex-col gap-1 bg-[#D0202E] px-5 py-4 sm:px-6 sm:py-5 xl:px-7">
               <h3 className="m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] text-white">First Mover</h3>
               <p className="m-0 text-sm font-bold uppercase tracking-[0.06em] text-[#F6F4F1]">
-                {phase === "before" ? "Best price · opens Nov 11" : phase === "live" ? "Best price · ends midnight Nov 30" : "Best price · ended"}
+                {phase === "before" ? "Best price · opens Nov 11" : "Best price · ends midnight Dec 5"}
               </p>
             </div>
             <div className="flex flex-col gap-3.5 p-5 sm:p-6 xl:p-7">
-            <p className="m-0 text-sm text-[#5C5C63]">Nov 11–30, 2026</p>
-            <FirstMoverTimer now={now} />
+            <p className="m-0 text-sm text-[#5C5C63]">Nov 11 – Dec 5, 2026</p>
+            <WindowTimer now={now} opens={FIRST_MOVER_OPENS} ends={FIRST_MOVER_ENDS} />
             <Price text="₱12,000" className="m-0 block font-archivo text-5xl font-extrabold leading-none font-wide" />
             <p className="m-0 text-sm font-semibold text-[#A8131F]">Save ₱6,000 vs Regular</p>
             <InstallmentPlan
@@ -854,45 +951,44 @@ export default function AmplifyHome() {
               rows={FIRST_MOVER_PLAN}
               tone="red"
             />
-            <a href="/register" className="mt-auto rounded-full bg-[#D0202E] px-5 py-[15px] text-center text-base font-semibold text-white no-underline">
-              Register
-            </a>
+            <TierCta active ended={false} />
             </div>
-          </article>
-          <article className="flex flex-col overflow-hidden rounded-[18px] border border-[#D9D5CF]">
-            <div className="flex flex-col gap-1 bg-[#E4E1DC] px-5 py-4 sm:px-6 sm:py-5 xl:px-7">
-              <h3 className="m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] text-[#5C5C63]">Early Bird</h3>
-              <p className="m-0 text-sm font-bold uppercase tracking-[0.06em] text-[#6E6E74]">Most popular · opens Dec 1</p>
+          </article> : null}
+          <article className={`flex flex-col overflow-hidden rounded-[18px] ${earlyBirdActive ? "border-2 border-[#D0202E]" : "border border-[#D9D5CF]"}`}>
+            <div className={`flex flex-col gap-1 px-5 py-4 sm:px-6 sm:py-5 xl:px-7 ${earlyBirdActive ? "bg-[#D0202E]" : "bg-[#E4E1DC]"}`}>
+              <h3 className={`m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] ${earlyBirdActive ? "text-white" : "text-[#5C5C63]"}`}>Early Bird</h3>
+              <p className={`m-0 text-sm font-bold uppercase tracking-[0.06em] ${earlyBirdActive ? "text-[#F6F4F1]" : "text-[#6E6E74]"}`}>
+                {earlyBirdActive ? "Ends midnight Jan 31" : regularActive || phase === "closed" ? "Ended" : "Opens Dec 6"}
+              </p>
             </div>
             <div className="flex flex-col gap-3.5 p-5 sm:p-6 xl:p-7">
-            <p className="m-0 text-sm text-[#5C5C63]">Dec 1, 2026 – Jan 31, 2027</p>
-            <Price text="₱15,000" className="m-0 block font-archivo text-5xl font-extrabold leading-none font-wide text-[#5C5C63]" />
-            <p className="m-0 text-sm font-semibold text-[#5C5C63]">Save ₱3,000 vs Regular</p>
+            <p className="m-0 text-sm text-[#5C5C63]">Dec 6, 2026 – Jan 31, 2027</p>
+            {earlyBirdActive ? <WindowTimer now={now} opens={FIRST_MOVER_ENDS} ends={EARLY_BIRD_ENDS} /> : regularActive || phase === "closed" ? <p className="m-0 text-sm font-semibold text-[#5C5C63]">Ended at midnight</p> : null}
+            <Price text="₱15,000" className={`m-0 block font-archivo text-5xl font-extrabold leading-none font-wide ${earlyBirdActive ? "" : "text-[#5C5C63]"}`} />
+            <p className={`m-0 text-sm font-semibold ${earlyBirdActive ? "text-[#A8131F]" : "text-[#5C5C63]"}`}>Save ₱3,000 vs Regular</p>
             <InstallmentPlan
               key="early-bird"
               total="₱16,000"
               summary="₱4,000 upon registration + four payments of ₱3,000"
               rows={EARLY_BIRD_PLAN}
-              tone="neutral"
+              tone={earlyBirdActive ? "red" : "neutral"}
             />
-            <span className="mt-auto rounded-full border border-[#D9D5CF] px-5 py-[15px] text-center text-base font-semibold text-[#5C5C63]">
-              Opens later
-            </span>
+            <TierCta active={earlyBirdActive} ended={regularActive || phase === "closed"} />
             </div>
             </article>
-          <article className="flex flex-col overflow-hidden rounded-[18px] border border-[#D9D5CF]">
-            <div className="flex flex-col gap-1 bg-[#E4E1DC] px-5 py-4 sm:px-6 sm:py-5 xl:px-7">
-              <h3 className="m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] text-[#5C5C63]">Regular</h3>
-              <p className="m-0 text-sm font-bold uppercase tracking-[0.06em] text-[#6E6E74]">Opens Feb 1</p>
+          <article className={`flex flex-col overflow-hidden rounded-[18px] ${regularActive ? "border-2 border-[#D0202E]" : "border border-[#D9D5CF]"}`}>
+            <div className={`flex flex-col gap-1 px-5 py-4 sm:px-6 sm:py-5 xl:px-7 ${regularActive ? "bg-[#D0202E]" : "bg-[#E4E1DC]"}`}>
+              <h3 className={`m-0 font-archivo text-[22px] font-extrabold uppercase tracking-[0.04em] ${regularActive ? "text-white" : "text-[#5C5C63]"}`}>Regular</h3>
+              <p className={`m-0 text-sm font-bold uppercase tracking-[0.06em] ${regularActive ? "text-[#F6F4F1]" : "text-[#6E6E74]"}`}>
+                {regularActive ? "Ends midnight May 31" : phase === "closed" ? "Ended" : "Opens Feb 1"}
+              </p>
             </div>
             <div className="flex flex-col gap-3.5 p-5 sm:p-6 xl:p-7">
             <p className="m-0 text-sm text-[#5C5C63]">Feb 1 – May 31, 2027</p>
-            <Price text="₱18,000" className="m-0 block font-archivo text-5xl font-extrabold leading-none font-wide text-[#5C5C63]" />
+            {regularActive ? <WindowTimer now={now} opens={EARLY_BIRD_ENDS} ends={REGULAR_ENDS} /> : phase === "closed" ? <p className="m-0 text-sm font-semibold text-[#5C5C63]">Ended at midnight</p> : <p className="m-0 text-sm text-[#5C5C63]">&nbsp;</p>}
+            <Price text="₱18,000" className={`m-0 block font-archivo text-5xl font-extrabold leading-none font-wide ${regularActive ? "" : "text-[#5C5C63]"}`} />
             <p className="m-0 text-[15px] text-[#5C5C63]">One-time · no installment</p>
-            <p className="m-0 text-sm text-[#5C5C63]">&nbsp;</p>
-            <span className="mt-auto rounded-full border border-[#D9D5CF] px-5 py-[15px] text-center text-base font-semibold text-[#5C5C63]">
-              Opens later
-            </span>
+            <TierCta active={regularActive} ended={phase === "closed"} />
             </div>
           </article>
         </div>

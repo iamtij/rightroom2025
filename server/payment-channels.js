@@ -14,10 +14,28 @@ export const PAYMENT_CHANNELS = [
     note: "You'll get a QR Ph code on the next screen. Stay on that page if you already paid.",
   },
   {
+    code: "hitpay_qr_hosted",
+    label: "HitPay QR hosted",
+    detail: "QR Ph on HitPay's secure page. Any QR Ph bank or e-wallet can scan it.",
+    note: "You'll continue to HitPay to pay with QR Ph. Coming back here does not by itself mean the payment went through.",
+  },
+  {
+    code: "hitpay_gcash",
+    label: "HitPay GCash",
+    detail: "GCash on HitPay's secure page.",
+    note: "You'll continue to HitPay to pay with GCash. Coming back here does not by itself mean the payment went through.",
+  },
+  {
     code: "hitpay_online",
     label: "HitPay online banking",
     detail: "UnionBank Online on HitPay's secure page.",
     note: "You'll continue to HitPay to pay with UnionBank Online. That page closes after 5 minutes. Coming back here does not by itself mean the payment went through.",
+  },
+  {
+    code: "hitpay_card",
+    label: "HitPay card",
+    detail: "Credit or debit card on HitPay's secure page.",
+    note: "You'll continue to HitPay to pay with a credit or debit card. Coming back here does not by itself mean the payment went through.",
   },
   {
     code: "paynamics",
@@ -30,7 +48,10 @@ export const PAYMENT_CHANNELS = [
 const DEFAULTS = {
   upay: 1,
   hitpay_qr: 0,
+  hitpay_qr_hosted: 0,
+  hitpay_gcash: 0,
   hitpay_online: 0,
+  hitpay_card: 0,
   paynamics: 0,
 };
 
@@ -87,12 +108,18 @@ function readFeePatch(value, patch, label = "") {
 export function seedPaymentChannels(db) {
   const insert = db.prepare("INSERT OR IGNORE INTO payment_channels (code, enabled) VALUES (?, ?)");
   for (const channel of PAYMENT_CHANNELS) insert.run(channel.code, DEFAULTS[channel.code]);
+  if (process.env.IBMC_ENABLE_HITPAY_CARD === "true") {
+    db.prepare("UPDATE payment_channels SET enabled = 1 WHERE code = 'hitpay_card'").run();
+  }
   seedPaynamicsMethods(db);
 }
 
 export function seedPaynamicsMethods(db) {
   const insert = db.prepare("INSERT OR IGNORE INTO paynamics_methods (code, enabled) VALUES (?, ?)");
   for (const method of PAYNAMICS_METHODS) insert.run(method.code, method.preset === "available" ? 1 : 0);
+  if (process.env.IBMC_ENABLE_PAYNAMICS_CREDIT_CARD === "true") {
+    db.prepare("UPDATE paynamics_methods SET enabled = 1 WHERE code = 'creditcard'").run();
+  }
 }
 
 export function paynamicsMethodByCode(code) {

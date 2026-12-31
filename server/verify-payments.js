@@ -4,13 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { openDatabase } from "./db.js";
+import { migrateHitpayCardChannel, openDatabase } from "./db.js";
 import { currentTotp } from "./auth.js";
 import { createRegistration, getEntryPass, recordPayment, resumeTokenMatches } from "./registrations.js";
 import { upayPublicCheckoutInfo, upaySettlement } from "./upay.js";
-import { buyerPaymentChannels, listPaymentChannels, savePaymentChannels, savePaynamicsMethods } from "./payment-channels.js";
+import { buyerPaymentChannels, listPaymentChannels, savePaymentChannels, savePaynamicsMethods, seedPaymentChannels } from "./payment-channels.js";
 import { convenienceFeeCents, paymentCharge, settlementBaseCents } from "./convenience-fee.js";
-import { handleHitpayWebhook, hitpayCentavos, paymentAccepted, repairHitpayMismatches } from "./hitpay.js";
+import { handleHitpayWebhook, hitpayCentavos, hitpayPaymentMethods, paymentAccepted, repairHitpayMismatches, startHitpayPayment } from "./hitpay.js";
 
 delete process.env.ALLOW_TEST_TICKET;
 
@@ -24,10 +24,130 @@ assert.equal(qrChannel().customLabel, "");
 assert.equal(qrChannel().customNote, "");
 assert.equal(qrChannel().note, qrNote);
 assert.equal(qrChannel().enabled, false);
+assert.equal(listPaymentChannels(db).find((item) => item.code === "hitpay_card").enabled, false);
+assert.equal(listPaymentChannels(db).find((item) => item.code === "hitpay_gcash").enabled, false);
+assert.equal(listPaymentChannels(db).find((item) => item.code === "hitpay_qr_hosted").enabled, false);
+assert.deepEqual(hitpayPaymentMethods("card"), ["card_cybersource"]);
+assert.deepEqual(hitpayPaymentMethods("qr"), ["qrph_netbank"]);
+assert.deepEqual(hitpayPaymentMethods("qr_hosted"), ["qrph_netbank"]);
+assert.deepEqual(hitpayPaymentMethods("gcash"), ["gcash"]);
+const legacyHitpay = new Database(":memory:");
+legacyHitpay.exec(`
+  CREATE TABLE registrations (id INTEGER PRIMARY KEY);
+  CREATE TABLE registration_installments (id INTEGER PRIMARY KEY);
+  INSERT INTO registrations (id) VALUES (1);
+  INSERT INTO registration_installments (id) VALUES (1);
+  CREATE TABLE hitpay_payments (
+    id INTEGER PRIMARY KEY,
+    registration_id INTEGER NOT NULL,
+    installment_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL UNIQUE,
+    gateway_ref TEXT,
+    amount_cents INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    fee_cents INTEGER NOT NULL DEFAULT 0,
+    channel TEXT NOT NULL CHECK (channel IN ('qr', 'online')),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'failed', 'expired')),
+    gateway_status TEXT,
+    qr_code TEXT,
+    payment_url TEXT,
+    expires_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'qr-session', 100, 'PHP', 'qr', 'pending');
+`);
+assert.throws(() => legacyHitpay.prepare(`
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'card-session', 100, 'PHP', 'card', 'pending')
+`).run());
+migrateHitpayCardChannel(legacyHitpay);
+legacyHitpay.prepare(`
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'card-session', 100, 'PHP', 'card', 'pending')
+`).run();
+legacyHitpay.prepare(`
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'gcash-session', 100, 'PHP', 'gcash', 'pending')
+`).run();
+legacyHitpay.prepare(`
+  INSERT INTO hitpay_payments (registration_id, installment_id, session_id, amount_cents, currency, channel, status)
+  VALUES (1, 1, 'qr-hosted-session', 100, 'PHP', 'qr_hosted', 'pending')
+`).run();
+assert.equal(legacyHitpay.prepare("SELECT channel FROM hitpay_payments WHERE session_id = 'qr-session'").get().channel, "qr");
+legacyHitpay.close();
+process.env.IBMC_ENABLE_HITPAY_CARD = "true";
+seedPaymentChannels(db);
+assert.equal(buyerPaymentChannels(db).find((item) => item.code === "hitpay_card").label, "HitPay card");
+delete process.env.IBMC_ENABLE_HITPAY_CARD;
+savePaymentChannels(db, { hitpay_card: false });
 assert.equal(
   buyerPaymentChannels(db).find((item) => item.code === "upay").note,
   "UnionBank collects this for GLOBAL REFERRAL MARKETING INC.",
 );
+{
+  const saved = {
+    fetch: global.fetch,
+    key: process.env.HITPAY_API_KEY,
+    base: process.env.HITPAY_API_BASE_URL,
+    origin: process.env.PUBLIC_WEB_URL,
+  };
+  process.env.HITPAY_API_KEY = "test-key";
+  process.env.HITPAY_API_BASE_URL = "https://api.hit-pay.com";
+  process.env.PUBLIC_WEB_URL = "https://ibmcph.com";
+  db.prepare("UPDATE ticket_products SET payments_open = 1 WHERE code = 'first_mover'").run();
+  savePaymentChannels(db, { hitpay_qr: true, hitpay_qr_hosted: true, hitpay_gcash: true });
+  const sent = [];
+  global.fetch = async (_url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (body) sent.push(body);
+    const hosted = Boolean(body?.redirect_url);
+    return new Response(JSON.stringify({
+      id: `gw-create-${sent.length}`,
+      status: "pending",
+      url: hosted ? "https://securecheckout.hit-pay.com/payment-request/test" : undefined,
+      qr_code_data: hosted ? undefined : { qr_code: "00020101021226-test-qr" },
+    }), { status: 201, headers: { "content-type": "application/json" } });
+  };
+  const payer = createRegistration(db, {
+    productCode: "first_mover",
+    paymentPlan: "full",
+    fullName: "Channel Payer",
+    email: "channel-payer@example.com",
+    mobile: "09170000111",
+    registeredOn: "2026-11-12",
+  });
+  const embedded = await startHitpayPayment(db, payer, "qr");
+  assert.equal(embedded.error, undefined);
+  assert.equal(sent[0].generate_qr, true);
+  assert.deepEqual(sent[0].payment_methods, ["qrph_netbank"]);
+  assert.equal(sent[0].redirect_url, undefined);
+  assert.ok(embedded.hitpay.qrDataUrl);
+  assert.equal(embedded.hitpay.paymentUrl, "");
+  const hostedQr = await startHitpayPayment(db, payer, "qr_hosted");
+  assert.equal(hostedQr.error, undefined);
+  assert.equal(sent[1].generate_qr, undefined);
+  assert.deepEqual(sent[1].payment_methods, ["qrph_netbank"]);
+  assert.match(sent[1].redirect_url, /^https:\/\/ibmcph.com\/register\?paySession=/);
+  assert.equal(hostedQr.hitpay.qrDataUrl, "");
+  assert.equal(hostedQr.hitpay.paymentUrl, "https://securecheckout.hit-pay.com/payment-request/test");
+  const gcash = await startHitpayPayment(db, payer, "gcash");
+  assert.equal(gcash.error, undefined);
+  assert.equal(sent[2].generate_qr, undefined);
+  assert.deepEqual(sent[2].payment_methods, ["gcash"]);
+  assert.match(sent[2].redirect_url, /^https:\/\/ibmcph.com\/register\?paySession=/);
+  assert.equal(gcash.hitpay.paymentUrl, "https://securecheckout.hit-pay.com/payment-request/test");
+  savePaymentChannels(db, { hitpay_qr: false, hitpay_qr_hosted: false, hitpay_gcash: false });
+  db.prepare("UPDATE ticket_products SET payments_open = 0 WHERE code = 'first_mover'").run();
+  global.fetch = saved.fetch;
+  if (saved.key === undefined) delete process.env.HITPAY_API_KEY;
+  else process.env.HITPAY_API_KEY = saved.key;
+  if (saved.base === undefined) delete process.env.HITPAY_API_BASE_URL;
+  else process.env.HITPAY_API_BASE_URL = saved.base;
+  if (saved.origin === undefined) delete process.env.PUBLIC_WEB_URL;
+  else process.env.PUBLIC_WEB_URL = saved.origin;
+}
 savePaymentChannels(db, { hitpay_qr: { label: "  QR Ph  " } });
 assert.equal(qrChannel().customLabel, "QR Ph");
 assert.equal(qrChannel().enabled, false);
@@ -367,6 +487,8 @@ fs.rmSync(file, { force: true });
 process.env.IBMC_DB_PATH = file;
 process.env.ALLOW_TEST_TICKET = "";
 delete process.env.ALLOW_TEST_REGISTRATION;
+delete process.env.IBMC_STAGING_EARLY_PAYMENTS;
+delete process.env.IBMC_DEPLOYMENT_ENV;
 process.env.ADMIN_EMAIL = "audit@example.com";
 process.env.ADMIN_PASSWORD = "correct-horse-battery";
 process.env.ADMIN_SESSION_SECRET = "security-audit-test-secret-32ch";
@@ -375,6 +497,10 @@ process.env.TURNSTILE_SECRET_KEY = "";
 process.env.ALLOW_TEST_REGISTRATION = "false";
 process.env.IBMC_STAGING_EARLY_PAYMENTS = "false";
 const { createApi } = await import("./api.js");
+delete process.env.ALLOW_TEST_REGISTRATION;
+delete process.env.IBMC_STAGING_EARLY_PAYMENTS;
+delete process.env.IBMC_DEPLOYMENT_ENV;
+delete process.env.ALLOW_TEST_TICKET;
 const seeded = openDatabase(file);
 seeded.prepare("UPDATE ticket_products SET sales_start = '2020-01-01', payments_open = 1").run();
 seeded.close();
@@ -501,6 +627,7 @@ try {
   assert.equal(previewBody.email, undefined);
   assert.equal(previewBody.mobile, undefined);
   assert.equal(previewBody.memberToken, undefined);
+  assert.equal(previewBody.requiresOtp, false);
   const previewMiss = await fetch(`${base}/api/members/preview`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -514,21 +641,18 @@ try {
   });
   assert.equal(previewBad.status, 400);
 
-  const { issueMemberOtp } = await import("./otp.js");
-  const otpDb = openDatabase(file);
-  const issued = issueMemberOtp(otpDb, "member.one@example.com");
-  otpDb.close();
-  const verified = await fetch(`${base}/api/members/otp/verify`, {
+  const claimed = await fetch(`${base}/api/members/claim`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query: "member.one@example.com", code: issued.code }),
+    body: JSON.stringify({ query: "member.one@example.com" }),
   });
-  const looked = await verified.json();
-  assert.equal(verified.status, 200);
+  const looked = await claimed.json();
+  assert.equal(claimed.status, 200);
   assert.equal(looked.member.email, "member.one@example.com");
   assert.equal(looked.member.registered, false);
   assert.equal(looked.registration, undefined);
   assert.ok(looked.member.memberToken);
+  assert.ok(looked.editToken);
 
   const proved = await fetch(`${base}/api/registrations`, {
     method: "POST",
@@ -551,6 +675,46 @@ try {
   assert.equal(provedBody.attendee.email, "member.one@example.com");
   assert.equal(provedBody.attendee.mobile, "09181234567");
 
+  const unpaidClaim = await fetch(`${base}/api/members/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "member.one@example.com" }),
+  });
+  const unpaidClaimBody = await unpaidClaim.json();
+  assert.equal(unpaidClaim.status, 200);
+  assert.equal(unpaidClaimBody.member.registered, true);
+  assert.equal(unpaidClaimBody.registration.reference, provedBody.reference);
+  assert.ok(String(unpaidClaim.headers.get("set-cookie") || "").includes("ibmc_resume="));
+
+  const payDb = openDatabase(file);
+  const paidRow = payDb.prepare("SELECT id, amount_due_cents FROM registrations WHERE reference = ?").get(provedBody.reference);
+  assert.ok(paidRow?.id);
+  recordPayment(payDb, {
+    registrationId: paidRow.id,
+    amountCents: paidRow.amount_due_cents,
+    method: "manual",
+  });
+  payDb.close();
+
+  const paidPreview = await fetch(`${base}/api/members/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "member.one@example.com" }),
+  });
+  const paidPreviewBody = await paidPreview.json();
+  assert.equal(paidPreviewBody.requiresOtp, true);
+
+  const paidClaim = await fetch(`${base}/api/members/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "member.one@example.com" }),
+  });
+  const paidClaimBody = await paidClaim.json();
+  assert.equal(paidClaim.status, 401);
+  assert.equal(paidClaimBody.requiresOtp, true);
+  assert.equal(paidClaimBody.memberToken, undefined);
+
+  const { issueMemberOtp } = await import("./otp.js");
   const incompleteDb = openDatabase(file);
   incompleteDb.prepare(`
     INSERT INTO members (
@@ -560,7 +724,6 @@ try {
       '', '', '', 'updated', '2026-11-01'
     )
   `).run();
-  const incompleteCode = issueMemberOtp(incompleteDb, "incomplete.member@example.com");
   incompleteDb.close();
   const incompletePreview = await fetch(`${base}/api/members/preview`, {
     method: "POST",
@@ -572,13 +735,14 @@ try {
   assert.equal(incompletePreviewBody.firstName, "Incomplete");
   assert.equal(incompletePreviewBody.chapter, "");
   assert.equal(incompletePreviewBody.email, undefined);
-  const incompleteVerified = await fetch(`${base}/api/members/otp/verify`, {
+  assert.equal(incompletePreviewBody.requiresOtp, false);
+  const incompleteClaimed = await fetch(`${base}/api/members/claim`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query: "incomplete.member@example.com", code: incompleteCode.code }),
+    body: JSON.stringify({ query: "incomplete.member@example.com" }),
   });
-  const incompleteBody = await incompleteVerified.json();
-  assert.equal(incompleteVerified.status, 200);
+  const incompleteBody = await incompleteClaimed.json();
+  assert.equal(incompleteClaimed.status, 200);
   assert.equal(incompleteBody.member.profileReady, false);
   const incompletePay = await fetch(`${base}/api/registrations`, {
     method: "POST",
@@ -793,6 +957,64 @@ try {
   assert.equal(marked.status, 200);
   const listed = await fetch(`${base}/api/admin/registrations`, { headers: { cookie } });
   assert.equal(listed.status, 200);
+
+  const bankDb = openDatabase(file);
+  const installment = createRegistration(bankDb, {
+    productCode: "first_mover",
+    paymentPlan: "installment",
+    fullName: "Bank Later",
+    email: "bank.later@example.com",
+    mobile: "09170003333",
+    registeredOn: "2026-12-01",
+    attendeeType: "guest",
+  });
+  const opening = installment.installments.find((item) => item.status === "due");
+  recordPayment(bankDb, {
+    registrationId: installment.id,
+    installmentId: opening.id,
+    amountCents: opening.amount_cents,
+    method: "bank",
+    externalReference: "UB-OPEN",
+    notify: false,
+  });
+  bankDb.close();
+  const missingBankRef = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ paidOn: "2026-12-15", notes: "No reference", sendEmail: false }),
+  });
+  assert.equal(missingBankRef.status, 400);
+  const bankPaid = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      bankReference: "UB-LATER",
+      paidOn: "2026-12-15",
+      amountReceivedCents: 200_000,
+      notes: "December deposit",
+      sendEmail: false,
+    }),
+  });
+  const bankPaidBody = await bankPaid.json();
+  assert.equal(bankPaid.status, 200);
+  assert.equal(bankPaidBody.payments.filter((item) => item.status === "paid").length, 2);
+  assert.equal(bankPaidBody.payments[1].amountCents, 200_000);
+  assert.equal(bankPaidBody.transactions.some((item) => item.reference === "UB-LATER" && item.channel === "Bank"), true);
+  const repeatedBank = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ bankReference: "UB-LATER", sendEmail: false }),
+  });
+  assert.equal(repeatedBank.status, 409);
+  const sharedBank = await fetch(`${base}/api/admin/registrations/${installment.reference}/payments`, {
+    method: "POST",
+    headers: { cookie, "Content-Type": "application/json" },
+    body: JSON.stringify({ bankReference: "UB-LATER", paidOn: "2026-12-16", sendEmail: false, shareReference: true }),
+  });
+  const sharedBankBody = await sharedBank.json();
+  assert.equal(sharedBank.status, 200);
+  assert.equal(sharedBankBody.payments.filter((item) => item.status === "paid").length, 3);
+  assert.equal(sharedBankBody.transactions.filter((item) => item.reference === "UB-LATER" && item.gateway === "Shared reference").length, 1);
 
   const duplicate = await fetch(`${base}/api/registrations`, {
     method: "POST",

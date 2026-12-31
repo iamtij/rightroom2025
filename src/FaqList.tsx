@@ -89,7 +89,7 @@ function InstallmentAnswer() {
 function FirstPaymentAnswer() {
   return (
     <p className="m-0 max-w-[62ch]">
-      24 hours from the moment checkout opens. That payment locks the ticket: <Price text="₱1,000" /> for First Mover, <Price text="₱4,000" /> for Early Bird, or the full amount. If it is not received in that time, the registration is cancelled and you start again. Later installment dates are not on this 24-hour clock. International delegates pay in full, and IBMC records that payment separately.
+      2 hours from the moment checkout opens. That payment locks the ticket: <Price text="₱1,000" /> for First Mover, <Price text="₱4,000" /> for Early Bird, or the full amount. If it is not received in that time, the registration is cancelled and you start again. Later installment dates are not on this 2-hour clock. International delegates pay in full, and IBMC records that payment separately.
     </p>
   );
 }
@@ -98,7 +98,7 @@ function RefundAnswer() {
   return (
     <>
       <p className="m-0 max-w-[62ch]">
-        Payments already made are kept. If an installment is 15 days late, the plan ends and the ticket moves to the Regular rate of <Price text="₱18,000" />. What you've paid is credited toward that rate, and the balance is due by May 31, 2027.
+        Payments already made are kept. The cutoff day still counts. For a December 15 First Mover payment, that last day is December 31. After the cutoff, the installment plan stops and the ticket moves to the Regular rate of <Price text="₱18,000" />. What you've paid is credited toward that rate, and the balance is due in full by May 31, 2027.
       </p>
       <a href="/terms#refunds" className="mt-2 inline-block font-semibold text-[#A8131F] underline">Read the terms</a>
     </>

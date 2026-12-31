@@ -1,11 +1,11 @@
-import { createHmac, randomInt, timingSafeEqual } from "crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
 import { parseLookupContact } from "./contact.js";
 import { findMemberRow } from "./members.js";
 import { sendEmail } from "./providers.js";
 import { renderOtpEmail } from "./templates.js";
-import { findRegistrationByContact, resolveRegistrationByContact } from "./registrations.js";
+import { resolveRegistrationByContact } from "./registrations.js";
 
-const TEN_MINUTES = 10 * 60 * 1000;
+const OTP_TTL = 30 * 60 * 1000;
 const RESEND_WAIT = 60 * 1000;
 const MAX_ATTEMPTS = 5;
 
@@ -33,11 +33,58 @@ function hashRegistrationCode(email, code) {
   return createHmac("sha256", secret()).update(`registration:${email}:${code}`).digest("hex");
 }
 
+function otpKey() {
+  return createHmac("sha256", secret()).update("ibmc-otp-enc-v1").digest();
+}
+
+function encryptCode(code) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", otpKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(String(code), "utf8"), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString("base64url");
+}
+
+function decryptCode(payload) {
+  try {
+    const buffer = Buffer.from(String(payload || ""), "base64url");
+    if (buffer.length < 29) return "";
+    const decipher = createDecipheriv("aes-256-gcm", otpKey(), buffer.subarray(0, 12));
+    decipher.setAuthTag(buffer.subarray(12, 28));
+    return Buffer.concat([decipher.update(buffer.subarray(28)), decipher.final()]).toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
 function sameHash(actual, expected) {
   const left = Buffer.from(actual);
   const right = Buffer.from(expected);
   if (left.length !== right.length) return false;
   return timingSafeEqual(left, right);
+}
+
+function latestOtp(db, table, email) {
+  return db.prepare(`SELECT * FROM ${table} WHERE email = ? ORDER BY id DESC LIMIT 1`).get(email);
+}
+
+function reuseActiveOtp(db, table, email) {
+  const row = latestOtp(db, table, email);
+  if (!row || row.expires_at < Date.now() || row.attempts >= MAX_ATTEMPTS) return null;
+  if (Date.now() - row.created_at < RESEND_WAIT) {
+    return { maskedEmail: maskEmail(email), waited: true };
+  }
+  const code = decryptCode(row.code_enc);
+  if (!/^\d{6}$/.test(code)) return null;
+  const createdAt = Date.now();
+  db.prepare(`UPDATE ${table} SET created_at = ? WHERE id = ?`).run(createdAt, row.id);
+  return {
+    id: row.id,
+    email,
+    code,
+    createdAt,
+    maskedEmail: maskEmail(email),
+    reused: true,
+  };
 }
 
 export function maskEmail(email) {
@@ -52,16 +99,14 @@ export function issueMemberOtp(db, query) {
   const member = findMemberRow(db, contact.value);
   if (!member) return { error: "We couldn't find that membership", status: 404 };
   const normalized = member.email.trim().toLowerCase();
-  const recent = db.prepare("SELECT created_at FROM member_otps WHERE email = ? ORDER BY id DESC LIMIT 1").get(normalized);
-  if (recent && Date.now() - recent.created_at < RESEND_WAIT) {
-    return { maskedEmail: maskEmail(normalized), waited: true };
-  }
+  const reused = reuseActiveOtp(db, "member_otps", normalized);
+  if (reused) return reused;
   const code = String(randomInt(0, 1000000)).padStart(6, "0");
   const createdAt = Date.now();
   db.prepare("DELETE FROM member_otps WHERE email = ?").run(normalized);
   const result = db.prepare(`
-    INSERT INTO member_otps (email, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?)
-  `).run(normalized, hashCode(normalized, code), createdAt + TEN_MINUTES, createdAt);
+    INSERT INTO member_otps (email, code_hash, code_enc, expires_at, created_at) VALUES (?, ?, ?, ?, ?)
+  `).run(normalized, hashCode(normalized, code), encryptCode(code), createdAt + OTP_TTL, createdAt);
   return { id: Number(result.lastInsertRowid), email: normalized, code, createdAt, maskedEmail: maskEmail(normalized) };
 }
 
@@ -79,7 +124,7 @@ export async function sendMemberOtp(db, email) {
     headers: { "X-Entity-Ref-ID": `member-otp-${issued.createdAt}` },
   });
   if (delivery.status !== "sent") {
-    db.prepare("DELETE FROM member_otps WHERE id = ?").run(issued.id);
+    if (!issued.reused) db.prepare("DELETE FROM member_otps WHERE id = ?").run(issued.id);
     return { error: "We couldn't send the code. Try again.", status: 502 };
   }
   return { maskedEmail: issued.maskedEmail };
@@ -120,16 +165,14 @@ export function issueRegistrationOtp(db, query) {
   const registration = resolved.registration;
   if (!registration) return { error: "We couldn't find a registration with that email or mobile.", status: 404 };
   const email = registration.email.trim().toLowerCase();
-  const recent = db.prepare("SELECT created_at FROM registration_otps WHERE email = ? ORDER BY id DESC LIMIT 1").get(email);
-  if (recent && Date.now() - recent.created_at < RESEND_WAIT) {
-    return { maskedEmail: maskEmail(email), waited: true };
-  }
+  const reused = reuseActiveOtp(db, "registration_otps", email);
+  if (reused) return reused;
   const code = String(randomInt(0, 1000000)).padStart(6, "0");
   const createdAt = Date.now();
   db.prepare("DELETE FROM registration_otps WHERE email = ?").run(email);
   const result = db.prepare(`
-    INSERT INTO registration_otps (email, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?)
-  `).run(email, hashRegistrationCode(email, code), createdAt + TEN_MINUTES, createdAt);
+    INSERT INTO registration_otps (email, code_hash, code_enc, expires_at, created_at) VALUES (?, ?, ?, ?, ?)
+  `).run(email, hashRegistrationCode(email, code), encryptCode(code), createdAt + OTP_TTL, createdAt);
   return { id: Number(result.lastInsertRowid), email, code, createdAt, maskedEmail: maskEmail(email) };
 }
 
@@ -147,7 +190,7 @@ export async function sendRegistrationOtp(db, query) {
     headers: { "X-Entity-Ref-ID": `registration-otp-${issued.createdAt}` },
   });
   if (delivery.status !== "sent") {
-    db.prepare("DELETE FROM registration_otps WHERE id = ?").run(issued.id);
+    if (!issued.reused) db.prepare("DELETE FROM registration_otps WHERE id = ?").run(issued.id);
     return { error: "We couldn't send the code. Try again.", status: 502 };
   }
   return { maskedEmail: issued.maskedEmail };

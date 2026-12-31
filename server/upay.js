@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import QRCode from "qrcode";
-import { getRegistration } from "./registrations.js";
+import { getRegistration, payInFullEligible, recordPayInFullFromGateway } from "./registrations.js";
 import { HOLD_EXPIRED_MESSAGE, expireRegistrationHold, refreshHeldRegistration, sessionStartedBeforeHold, settleOpeningPayment } from "./payment-hold.js";
 import { isChannelEnabled } from "./payment-channels.js";
 import { paymentCharge, settlementBaseCents } from "./convenience-fee.js";
@@ -347,6 +347,17 @@ function saveUpay(db, row, patch) {
 }
 
 function settle(db, row) {
+  if (row.pay_in_full) {
+    const prefix = `${row.sender_ref_id}:`;
+    const already = db.prepare("SELECT id FROM payments WHERE external_reference LIKE ? LIMIT 1").get(`${prefix}%`);
+    if (already) return getRegistration(db, row.registration_id);
+    return recordPayInFullFromGateway(db, {
+      registrationId: row.registration_id,
+      amountCents: settlementBaseCents(row),
+      method: `upay:${row.payment_method}`,
+      externalReference: row.sender_ref_id,
+    });
+  }
   const registration = getRegistration(db, row.registration_id);
   const target = registration?.installments.find((item) => item.id === row.installment_id);
   if (registration?.status === "confirmed" && (!target || target.status !== "due")) return registration;
@@ -377,7 +388,8 @@ async function readStatus(row, token) {
   return last;
 }
 
-export async function startUpayPayment(db, registration, paymentMethod) {
+export async function startUpayPayment(db, registration, paymentMethod, options = {}) {
+  const payInFull = Boolean(options.payInFull);
   if (!isChannelEnabled(db, "upay")) {
     return { error: "UnionBank U Pay is not available.", status: 400, registration };
   }
@@ -392,17 +404,28 @@ export async function startUpayPayment(db, registration, paymentMethod) {
   if (!registration) return { error: "Registration not found", status: 404 };
   if (held.decision === "closed") return { error: "Registration is not payable", status: 400, registration };
   const due = dueInstallment(registration);
-  const baseCents = due ? due.amount_cents - due.amount_paid_cents : 0;
+  if (!due) return { registration, upay: null };
+  if (payInFull && !payInFullEligible(registration)) {
+    return { error: "Nothing left to pay in full.", status: 400, registration };
+  }
+  const baseCents = payInFull ? registration.balance_cents : due.amount_cents - due.amount_paid_cents;
   const quote = paymentCharge(db, registration, baseCents, { channel: "upay" });
-  if (!due || quote.baseCents <= 0) {
+  if (quote.baseCents <= 0) {
     return { registration, upay: null };
   }
-  const open = db.prepare(`
-    SELECT * FROM upay_payments
-    WHERE installment_id = ? AND payment_method = ? AND status = 'pending'
-    ORDER BY id DESC
-    LIMIT 1
-  `).get(due.id, paymentMethod);
+  const open = payInFull
+    ? db.prepare(`
+        SELECT * FROM upay_payments
+        WHERE registration_id = ? AND pay_in_full = 1 AND payment_method = ? AND status = 'pending'
+        ORDER BY id DESC
+        LIMIT 1
+      `).get(registration.id, paymentMethod)
+    : db.prepare(`
+        SELECT * FROM upay_payments
+        WHERE installment_id = ? AND payment_method = ? AND status = 'pending' AND pay_in_full = 0
+        ORDER BY id DESC
+        LIMIT 1
+      `).get(due.id, paymentMethod);
   if (
     open
     && open.amount_cents === quote.totalCents
@@ -457,8 +480,8 @@ export async function startUpayPayment(db, registration, paymentMethod) {
       const result = db.prepare(`
         INSERT INTO upay_payments (
           registration_id, installment_id, sender_ref_id, amount_cents, fee_cents, currency, payment_method,
-          status, unionbank_code, unionbank_state, transaction_id, transaction_uuid, qr, payment_url
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          status, unionbank_code, unionbank_state, transaction_id, transaction_uuid, qr, payment_url, pay_in_full
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         registration.id,
         due.id,
@@ -474,6 +497,7 @@ export async function startUpayPayment(db, registration, paymentMethod) {
         created.body.uuid || null,
         qrText(created.body) || null,
         link,
+        payInFull ? 1 : 0,
       );
       let row = db.prepare("SELECT * FROM upay_payments WHERE id = ?").get(result.lastInsertRowid);
       let current = registration;
@@ -496,8 +520,8 @@ export async function startUpayPayment(db, registration, paymentMethod) {
     const result = db.prepare(`
       INSERT INTO upay_payments (
         registration_id, installment_id, sender_ref_id, amount_cents, fee_cents, currency, payment_method,
-        status, unionbank_code, unionbank_state, transaction_id, transaction_uuid, qr, payment_url
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, NULL, NULL, ?)
+        status, unionbank_code, unionbank_state, transaction_id, transaction_uuid, qr, payment_url, pay_in_full
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, NULL, NULL, ?, ?)
     `).run(
       registration.id,
       due.id,
@@ -507,6 +531,7 @@ export async function startUpayPayment(db, registration, paymentMethod) {
       registration.currency,
       paymentMethod,
       page,
+      payInFull ? 1 : 0,
     );
     const row = db.prepare("SELECT * FROM upay_payments WHERE id = ?").get(result.lastInsertRowid);
     return { registration, upay: await presentUpay(row) };
